@@ -43,6 +43,12 @@ def led_safe(rgb: tuple[int, int, int], min_peak: int = 90) -> tuple[int, int, i
     return tuple(min(255, int(c * k)) for c in rgb)  # type: ignore[return-value]
 
 
+def text_on(rgb: tuple[int, int, int]):
+    """Black text on light team colors (gold, sky blue), white otherwise."""
+    r, g, b = rgb
+    return BLACK if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else WHITE
+
+
 def _fill(img: Image.Image, x0: int, y0: int, w: int, h: int, color) -> None:
     img.paste(color, (x0, y0, x0 + w, y0 + h))
 
@@ -107,7 +113,7 @@ def game_card(game: dict[str, Any], tz) -> Image.Image:
         _fill(img, 0, y, BOX_W, ROW_H, color)
         abbr = team["abbr"][:4]
         tw = text_width(abbr)
-        draw_text(img, (BOX_W - tw) // 2 + (BOX_W - tw) % 2, y + (ROW_H - FH) // 2, abbr, WHITE)
+        draw_text(img, (BOX_W - tw) // 2 + (BOX_W - tw) % 2, y + (ROW_H - FH) // 2, abbr, text_on(color))
         x = BOX_W
         if pos_w:
             if sit.get("possession") and sit["possession"] == team["id"]:

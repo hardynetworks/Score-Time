@@ -57,3 +57,14 @@ def test_pairing_flow():
     feed = c.get("/api/device/feed", headers=h).json()
     assert feed["paired"] and {g["league"] for g in feed["games"]} == {"nba"}
     assert c.get("/api/device/feed", headers={**h, "X-Device-Secret": "bad"}).status_code == 401
+
+
+def test_real_espn_fixtures_parse():
+    """Captured ESPN responses (Dec 2026) still normalize and render."""
+    import json
+    tz = datetime.now().astimezone().tzinfo
+    for lg in ("nfl", "nba"):
+        raw = json.load(open(os.path.join(ROOT, "tests", "fixtures", f"espn_{lg}_scoreboard.json")))
+        games = espn.normalize_scoreboard(lg, raw, tz)
+        assert games and all(g["home"]["abbr"] and g["away"]["abbr"] for g in games)
+        assert render.build_strip(games, tz, {}).height == 32

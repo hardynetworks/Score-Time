@@ -292,8 +292,8 @@ function gameCard(g) {
   const w = BOX + posw + (showS ? 3 + sw : 0) + 5 + stw + 2, b = makeBuf(w);
   let leader = null; if (showS && /^\d+$/.test(sa) && /^\d+$/.test(sh) && sa !== sh) leader = +sa > +sh ? "away" : "home";
   [["away", g.away, 1], ["home", g.home, 17]].forEach(([side, t, y]) => {
-    fill(b, 0, y, BOX, 15, ledSafe(hexRgb(t.color))); const a = t.abbr.slice(0, 4), aw = tw(a);
-    text(b, Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, C.W); let x = BOX;
+    const tc = ledSafe(hexRgb(t.color)); fill(b, 0, y, BOX, 15, tc); const a = t.abbr.slice(0, 4), aw = tw(a);
+    text(b, Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, (0.299 * tc[0] + 0.587 * tc[1] + 0.114 * tc[2]) > 150 ? [0, 0, 0] : C.W); let x = BOX;
     if (posw) { if (g.situation.possession === t.id) fill(b, x + 1, y + 6, 2, 3, g.situation.redzone ? C.RED : [200, 120, 40]); x += posw; }
     if (showS) { const s = side === "away" ? sa : sh; text(b, x + 3 + sw - tw(s, 2), y + 1, s, g.state === "post" && leader && leader !== side ? C.DIM : C.W, 2); }
   });
