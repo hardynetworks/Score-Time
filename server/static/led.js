@@ -185,6 +185,15 @@ function idleCards(idle, logos) {
   if (idle.weather || idle.clock) out.push(weatherCard(idle.weather));
   return out;
 }
+// ---- favorite players (same as render.player_card) ----
+function playerCard(p, logos) {
+  const team = p.team || {}, col = ledSafe(hexRgb(team.color || "444444"), 120), d = logos ? logoPx(team.logo) : null;
+  const tx = 4 + (d ? LOGO + 3 : 1), head = (p.name || "").toUpperCase(), pos = (p.pos || "").toUpperCase(), line = p.line || "", when = p.when || "";
+  const b = makeBuf(tx + Math.max(tw(head) + (pos ? tw(pos) + 4 : 0), tw(line), tw(when)) + 2);
+  fill(b, 0, 2, 2, 28, col); if (d) blitLogo(b, 4, 8, d);
+  text(b, tx, 1, head, C.W); if (pos) text(b, tx + tw(head) + 4, 1, pos, C.DIM);
+  text(b, tx, 12, line, p.live ? C.LIVE : C.W); text(b, tx, 23, when, p.live ? C.RED : C.DIM); return b;
+}
 // ---- custom messages (same as render.message_card / announce_frame) ----
 function messageCard(m) { const col = ledSafe(hexRgb(m.color || "FFFFFF"), 120), b = makeBuf(tw(m.text, 2) + 4); text(b, 2, 9, m.text, col, 2); return b; }
 const ANNOUNCE_PX_PER_S = 60, ANNOUNCE_PASSES = 2;
@@ -195,10 +204,11 @@ function announceBuf(m, t) {
   const span = 192 + tw(m.text, 2); text(b, 192 - Math.floor(t * ANNOUNCE_PX_PER_S) % span, 9, m.text, col, 2); return b;
 }
 function msgAlert(m) { return { kind: "msg", text: m.text, color: m.color, seconds: announceSeconds(m.text) }; }
-function buildStrip(games, logos = true, idle = null, messages = null) {
+function buildStrip(games, logos = true, idle = null, messages = null, players = null) {
   if (games.length === 1 && "focus_team" in games[0]) return focusBuf(games[0], logos);
   const parts = (messages || []).filter(m => m.repeat && m.text).map(messageCard); let last = null;
   games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g, logos)); });
+  (players || []).forEach(p => parts.push(playerCard(p, logos)));
   if (!games.some(g => g.state === "in")) parts.push(...idleCards(idle, logos));
   if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
   const total = parts.reduce((s, p) => s + p.w + 12, 0), b = makeBuf(total); let x = 0;
@@ -259,12 +269,13 @@ function nightMode(settings) {
 class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
-  set(games, idle, messages) {
+  set(games, idle, messages, players) {
     if (idle !== undefined) this.idle = idle;
+    if (players !== undefined) this.players = players;
     if (messages !== undefined) this.messages = messages;
     this.games = games;
     this.focusGame = games.length === 1 && "focus_team" in games[0] ? games[0] : null;
-    this.setStrip(buildStrip(games, this.logos !== false, this.idle, this.messages));
+    this.setStrip(buildStrip(games, this.logos !== false, this.idle, this.messages, this.players));
     if (!this.onLogo) { this.onLogo = () => { if (this.games && this.strip === this.gamesStrip) this.set(this.games); }; LOGO_LISTENERS.add(this.onLogo); }
     this.gamesStrip = this.strip;
   }

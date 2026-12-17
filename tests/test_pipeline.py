@@ -438,3 +438,61 @@ def test_message_rendering_and_queue():
     assert len(st.alert_queue) == 1 and st.alert_queue[0]["kind"] == "msg" and st.alert_queue[0]["seconds"] > 5
     st.take_messages(msgs)
     assert len(st.alert_queue) == 1          # each "show now" message plays once
+
+
+def _fixture(name):
+    with open(os.path.join(ROOT, "tests", "fixtures", name)) as f:
+        return json.load(f)
+
+
+def test_player_stat_lines():
+    nfl = espn.player_lines("nfl", _fixture("espn_nfl_summary_box.json"))
+    assert nfl["3139477"] == "19/34 243 YDS 2 TD 2 INT, 4 CAR 22 YDS"          # QB: passing + rushing
+    assert nfl["15847"] == "7 REC 100 YDS 1 TD"
+    epl = espn.player_lines("epl", _fixture("espn_epl_summary_box.json"))
+    assert epl["196176"] == "1 SAVE 0 GA" and epl["231182"].startswith("1 G 0 A")
+    assert espn.stat_line("basketball", {"x": {"MIN": "0", "PTS": "0"}}) == "DID NOT PLAY"
+    assert espn.stat_line("basketball", {"x": {"MIN": "36", "PTS": "31", "REB": "9", "AST": "7", "3PT": "4-9"}}) == "31 PTS 9 REB 7 AST 4 3PM"
+    assert espn.stat_line("hockey", {"forwards": {"G": "1", "A": "2", "SOG": "4", "+/-": "2"}}) == "1 G 2 A 4 SOG +2"
+    assert espn.stat_line("hockey", {"goalies": {"SV": "30", "GA": "2", "SV%": ".938"}}) == "30 SV 2 GA .938"
+    assert espn.stat_line("baseball", {"batting": {"H-AB": "2-4", "AB": "4", "HR": "1", "RBI": "3", "BB": "0"}}) == "2-4 1 HR 3 RBI"
+    assert espn.stat_line("baseball", {"pitching": {"IP": "6.0", "K": "8", "ER": "1"}}) == "6.0 IP 8 K 1 ER"
+    roster = espn.normalize_roster(_fixture("espn_nfl_roster.json"))
+    assert len(roster) > 40 and all(p["id"] and p["name"] for p in roster)
+    assert any(p["pos"] == "QB" for p in roster)
+
+
+def test_player_cards_feed(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    monkeypatch.setattr(server, "DEMO", False)
+    nfl = espn.normalize_scoreboard("nfl", demo_data.raw_scoreboard("nfl"))
+    live = next(g for g in nfl if g["state"] == "in")
+    monkeypatch.setattr(server, "league_games", lambda lg: nfl if lg == "nfl" else [])
+    monkeypatch.setattr(server, "league_teams", lambda lg: [live["home"], live["away"]])
+    monkeypatch.setattr(server.cache, "box_lines", lambda lg, ev, is_live: {"p1": "20/30 250 YDS 2 TD"} if ev == live["id"] else {"p2": "5 REC 80 YDS"})
+    monkeypatch.setattr(server.cache, "last_game", lambda lg, tid: {"id": "999", "date": "2026-12-13T18:00Z", "competitions": [{"competitors": [
+        {"homeAway": "away", "team": {"id": "77", "abbreviation": "KC"}, "score": "20"},
+        {"homeAway": "home", "team": {"id": "88", "abbreviation": "CIN"}, "score": "30"}]}]})
+    sel = {"players": [{"league": "nfl", "team_id": live["home"]["id"], "id": "p1", "short": "J. Doe", "pos": "QB"},
+                       {"league": "nfl", "team_id": "77", "id": "p2", "short": "T. Kelce", "pos": "TE"},
+                       {"league": "nfl", "team_id": "77", "id": "p3", "short": "A. Bench", "pos": "WR"}]}
+    cards = server.player_cards(sel, {"timezone": "America/Chicago"})
+    assert cards[0]["live"] and cards[0]["line"] == "20/30 250 YDS 2 TD" and cards[0]["when"].startswith("LIVE")
+    assert cards[1]["when"] == "DEC 13 @ CIN L 20-30" and cards[1]["line"] == "5 REC 80 YDS"
+    assert cards[2]["line"] == "DID NOT PLAY"
+    img = render.build_strip([], None, {}, players=cards)
+    assert img.height == 32 and img.width > 150
+    # saved with the selection, deduped and capped
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-pl"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "pl@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    many = [{"league": "nfl", "team_id": "77", "id": f"x{i}"} for i in range(9)] + [{"league": "nfl", "team_id": "77", "id": "x0"}]
+    r = c.put(f"/api/me/devices/{d['id']}/selection", json={"leagues": {}, "players": many}).json()
+    assert len(r["players"]) == server.MAX_PLAYERS
+    assert c.put(f"/api/me/devices/{d['id']}/selection", json={"players": [{"league": "nfl", "team_id": "../x", "id": "1"}]}).status_code == 422
+    feed = c.get("/api/device/feed", headers=h).json()
+    assert len(feed["players"]) == server.MAX_PLAYERS

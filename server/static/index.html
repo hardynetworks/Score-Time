@@ -273,6 +273,7 @@ async function demoApi(method, path, body) {
       settings: { brightness: 70, speed: 1, timezone: body.timezone } };
     demoState.devices.push(d); return d;
   }
+  if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/players$/.test(path)) return [];
   if ((m = path.match(/^\/api\/me\/devices\/(\w+)\/messages(?:\/(\w+))?$/))) {   // custom messages (kept in this browser only)
     const d = demoState.devices.find(x => x.id === m[1]); if (!d) throw new Error("display not found");
     const ms = (d.settings.messages || []).filter(x => x.repeat);
@@ -441,7 +442,8 @@ async function deviceView(id, tab) {
   preview = new LedPreview(document.getElementById("led"));
   preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings);
   BOARD_TZ = dev.settings.timezone || undefined;
-  const refreshPreview = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id)]); preview && preview.set(g, i, dev.settings.messages || []); };
+  const refreshPreview = async () => { const [g, i, pl] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id), api("GET", `/api/me/devices/${id}/players`).catch(() => [])]);
+    preview && preview.set(g, i, dev.settings.messages || [], pl); };
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
   const el = document.getElementById("tab");
@@ -598,6 +600,60 @@ async function leaguesTab(el, dev, saveSel) {
       }
     });
     document.getElementById("hidefinal").onchange = async e => { sel.hide_final = e.target.checked; await saveSel(); };
+    playersCard(el, sel, saveSel, teamCache);
+  };
+  draw();
+}
+
+const MAX_PLAYERS = 6;
+function playersCard(el, sel, saveSel, teamCache) {
+  sel.players ||= [];
+  const box = document.createElement("div");
+  box.className = "card"; box.style.cssText = "display:flex;flex-direction:column;gap:10px";
+  el.appendChild(box);
+  let lg = localStorage.getItem("st_pl_league") || (Object.keys(sel.leagues).find(k => sel.leagues[k].mode !== "off") || "nfl"), team = "", roster = [];
+  const draw = async () => {
+    const full = sel.players.length >= MAX_PLAYERS;
+    box.innerHTML = `<div><strong>Favorite players</strong><div class="muted">Adds each player's stat line to the board, live during their game, otherwise from their last game.</div></div>
+      <div id="plist">${sel.players.map((p, i) => `<div class="row" style="justify-content:space-between;padding:6px 0;border-top:1px solid var(--line)">
+          <span><b>${esc(p.name)}</b> <span class="muted">${esc(p.pos)} · ${esc((LEAGUES.find(l => l.key === p.league) || {}).label || p.league)}</span></span>
+          <button class="gmb" data-rm="${i}">Remove</button></div>`).join("") || `<div class="muted">No favorite players yet.</div>`}</div>
+      ${full ? `<div class="muted">That's the most a board can show (${MAX_PLAYERS}). Remove one to add another.</div>` : `
+      <div class="row" style="gap:8px">
+        <select id="plg" style="flex:1">${LEAGUES.map(l => `<option value="${l.key}" ${l.key === lg ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>
+        <select id="pteam" style="flex:2"><option value="">Pick a team…</option></select></div>
+      <input type="search" id="pq" placeholder="Search players" class="${team ? "" : "hidden"}">
+      <div id="proster" class="teams" style="margin-top:0"></div>`}`;
+    box.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { sel.players.splice(+b.dataset.rm, 1); await saveSel(); draw(); });
+    if (full) return;
+    const tsel = box.querySelector("#pteam");
+    box.querySelector("#plg").onchange = e => { lg = e.target.value; localStorage.setItem("st_pl_league", lg); team = ""; roster = []; draw(); };
+    let teams = [];
+    try { teams = teamCache[lg] ||= await api("GET", `/api/leagues/${lg}/teams`); } catch (e) { tsel.innerHTML = `<option>${esc(e.message)}</option>`; return; }
+    const mine = new Set((sel.leagues[lg] || {}).teams || []);
+    const sorted = [...teams].sort((a, b) => (mine.has(b.id) - mine.has(a.id)) || a.name.localeCompare(b.name));
+    tsel.innerHTML = `<option value="">Pick a team…</option>` + sorted.map(t => `<option value="${esc(t.id)}" ${t.id === team ? "selected" : ""}>${esc(t.name)}</option>`).join("");
+    tsel.onchange = async () => { team = tsel.value; roster = []; await loadRoster(); };
+    const q = box.querySelector("#pq"), grid = box.querySelector("#proster");
+    const paint = () => {
+      const f = q.value.toLowerCase(), have = new Set(sel.players.map(p => p.id));
+      grid.innerHTML = roster.filter(p => !f || p.name.toLowerCase().includes(f)).slice(0, 40).map(p =>
+        `<button class="team ${have.has(p.id) ? "on" : ""}" data-p="${esc(p.id)}"><span style="flex:1;text-align:left">${esc(p.name)}</span><span class="muted">${esc(p.pos)}</span></button>`).join("")
+        || (team ? `<div class="muted">No players found.</div>` : "");
+      grid.querySelectorAll("[data-p]").forEach(b => b.onclick = async () => {
+        const p = roster.find(x => x.id === b.dataset.p); if (!p || have.has(p.id)) return;
+        sel.players.push({ league: lg, team_id: team, id: p.id, name: p.name, short: p.short, pos: p.pos });
+        await saveSel(); toast(`${p.name} added`); draw();
+      });
+    };
+    const loadRoster = async () => {
+      q.classList.toggle("hidden", !team); grid.innerHTML = team ? `<div class="muted">Loading players…</div>` : "";
+      if (!team) return;
+      try { roster = await api("GET", `/api/leagues/${lg}/teams/${team}/roster`); } catch (e) { grid.innerHTML = `<div class="muted">${esc(e.message)}</div>`; return; }
+      paint();
+    };
+    q.oninput = paint;
+    if (team) await loadRoster();
   };
   draw();
 }
