@@ -18,8 +18,18 @@ RECONF=0; [ "${1:-}" = "--reconfigure" ] && RECONF=1
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
-# Prompts read from the terminal even when this script is piped into bash.
-ask() { local q="$1" def="$2" a=""; { read -r -p "$q [$def]: " a </dev/tty; } 2>/dev/null || true; echo "${a:-$def}"; }
+# Prompts go to and come from the terminal even when this script is piped into
+# bash (curl ... | sudo bash), where stdin is the script itself. With no
+# terminal at all (cron, CI) the default is used.
+if (: </dev/tty) 2>/dev/null; then HAVE_TTY=1; else HAVE_TTY=0; fi
+ask() {
+  local q="$1" def="$2" a=""
+  if [ "$HAVE_TTY" = 1 ]; then
+    printf '%s [%s]: ' "$q" "$def" >/dev/tty
+    IFS= read -r a </dev/tty || true
+  fi
+  echo "${a:-$def}"
+}
 
 [ "$(id -u)" -eq 0 ] || die "Run with sudo."
 command -v docker >/dev/null || die "Docker isn't installed. See https://docs.docker.com/engine/install/"
