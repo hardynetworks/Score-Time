@@ -337,13 +337,21 @@ def leagues():
             for k, v in espn.LEAGUES.items()]
 
 
+def _provider_error(e: Exception) -> HTTPException:
+    msg = f"score provider error: {e}"
+    if "403" in str(e):
+        msg += (" (ESPN is refusing this server's IP address. Set SCORETIME_FETCH_PROXY"
+                " in .env to fetch through another machine; see deploy/ESPN-BLOCKED.md.)")
+    return HTTPException(502, msg)
+
+
 @app.get("/api/leagues/{league}/games")
 def games(league: str):
     _check_league(league)
     try:
         return league_games(league)
     except Exception as e:
-        raise HTTPException(502, f"score provider error: {e}")
+        raise _provider_error(e)
 
 
 @app.get("/api/leagues/{league}/teams")
@@ -352,7 +360,7 @@ def teams(league: str):
     try:
         return league_teams(league)
     except Exception as e:
-        raise HTTPException(502, f"score provider error: {e}")
+        raise _provider_error(e)
 
 
 class ClaimIn(BaseModel):

@@ -4,6 +4,8 @@
 #                   Behind NetBird's reverse proxy use this server's NetBird IP
 #                   (`netbird status` -> "NetBird IP"), see deploy/NETBIRD.md.
 #   SCORETIME_PORT  host port (default 8000)
+#   SCORETIME_FETCH_PROXY  optional http://host:port proxy for the ESPN requests,
+#                   for when ESPN blocks this server's IP (deploy/ESPN-BLOCKED.md)
 #
 #   cp deploy/.env.example .env   # then edit
 #   docker compose up -d --build
@@ -16,6 +18,7 @@ services:
     environment:
       - SCORETIME_DB=/data/scoretime.db
       - SCORETIME_PUBLIC_URL=${SCORETIME_PUBLIC_URL:-https://scores.hardynetworks.net}
+      - HTTPS_PROXY=${SCORETIME_FETCH_PROXY:-}
       # - SCORETIME_DEMO=1        # sample games instead of live ESPN data
     volumes:
       - scoretime-data:/data
