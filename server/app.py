@@ -28,6 +28,8 @@ from collections import defaultdict, deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -216,11 +218,60 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     msgs = active_messages(settings)
     settings = {k: v for k, v in settings.items() if k != "messages"}
     out = {"paired": True, "games": games, "settings": settings, "messages": msgs,
-           "poll_seconds": 15 if live else 30}
+           "players": player_cards(sel, settings), "poll_seconds": 15 if live else 30}
     if any(not m["repeat"] for m in msgs):
         out["poll_seconds"] = 5          # a "show now" message should appear quickly
     if not live:
         out["idle"] = idle_for(sel, settings, games)
+    return out
+
+
+MAX_PLAYERS = 6
+
+
+def _board_tz(settings: dict[str, Any]):
+    try:
+        return ZoneInfo(settings.get("timezone") or "America/Chicago")
+    except Exception:
+        return timezone.utc
+
+
+def player_cards(sel: dict[str, Any], settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each favorite player's line from their team's live game, today's final, or last game."""
+    out = []
+    for p in (sel.get("players") or [])[:MAX_PLAYERS]:
+        lg, tid, pid = p.get("league"), str(p.get("team_id", "")), str(p.get("id", ""))
+        if lg not in espn.LEAGUES or DEMO:          # demo mode has no box scores
+            continue
+        try:
+            team = next((t for t in league_teams(lg) if t["id"] == tid), {})
+            g = next((g for g in league_games(lg) if g["state"] != "pre" and tid in (g["home"]["id"], g["away"]["id"])), None)
+            if g:
+                live = g["state"] == "in"
+                home = g["home"]["id"] == tid
+                opp = g["away" if home else "home"]["abbr"]
+                event_id = g["id"]
+                when = ("LIVE " + " ".join(x for x in g["status"] if x)).strip() if live else \
+                    f"FINAL {'VS' if home else '@'} {opp}"
+            else:
+                ev = cache.last_game(lg, tid)
+                if not ev:
+                    continue
+                b, live = espn.event_brief(ev, tid), False
+                event_id = b["id"]
+                try:
+                    day = datetime.fromisoformat(b["date"].replace("Z", "+00:00")).astimezone(_board_tz(settings))
+                    day_s = day.strftime("%b %-d").upper()
+                except ValueError:
+                    day_s = ""
+                when = f"{day_s} {'VS' if b['home'] else '@'} {b['opp']} {b['result']}".strip()
+            line = cache.box_lines(lg, event_id, live).get(pid, "DID NOT PLAY")
+        except Exception:
+            continue
+        out.append({"id": pid, "name": (p.get("short") or p.get("name") or "").upper(), "pos": p.get("pos", ""),
+                    "league": lg, "line": line, "when": when, "live": live,
+                    "team": {"id": tid, "abbr": team.get("abbr", ""), "logo": team.get("logo", ""),
+                             "color": team.get("color", "444444")}})
     return out
 
 
@@ -519,12 +570,22 @@ class FocusIn(BaseModel):
     label: str = Field(default="", max_length=60)
 
 
+class PlayerIn(BaseModel):
+    league: str = Field(max_length=10)
+    team_id: str = Field(max_length=20, pattern=r"^[0-9A-Za-z_-]+$")
+    id: str = Field(max_length=20, pattern=r"^[0-9A-Za-z_-]+$")
+    name: str = Field(default="", max_length=60)
+    short: str = Field(default="", max_length=30)
+    pos: str = Field(default="", max_length=6)
+
+
 class SelectionIn(BaseModel):
     leagues: dict[str, dict[str, Any]] = {}
     pinned: list[str] = []
     pinned_leagues: list[str] = []     # "nfl:401671801" so the server knows where to look
     hide_final: bool = False
     focus: FocusIn | None = None       # game mode: hold one game on the board
+    players: list[PlayerIn] = []       # favorite players: stat line from their latest game
 
 
 @app.put("/api/me/devices/{device_id}/selection")
@@ -536,6 +597,8 @@ def set_selection(device_id: str, body: SelectionIn, uid: int = Depends(current_
            "hide_final": body.hide_final}
     if body.focus and body.focus.league in espn.LEAGUES:
         sel["focus"] = body.focus.model_dump()
+    players = [p.model_dump() for p in body.players if p.league in espn.LEAGUES]
+    sel["players"] = list({(p["league"], p["id"]): p for p in players}.values())[:MAX_PLAYERS]
     with db() as c:
         _own_device(c, uid, device_id)
         c.execute("UPDATE devices SET selection=? WHERE id=?", (json.dumps(sel), device_id))
@@ -671,6 +734,28 @@ def delete_message(device_id: str, msg_id: str, uid: int = Depends(current_user)
         c.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(s), device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
     return _device_out(row)
+
+
+@app.get("/api/leagues/{league}/teams/{team_id}/roster")
+def roster(league: str, team_id: str, uid: int = Depends(current_user)):
+    """Players on a team, for picking favorites."""
+    _check_league(league)
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,20}", team_id):
+        raise HTTPException(400, "bad team id")
+    if DEMO:
+        return []
+    try:
+        return cache.roster(league, team_id)
+    except Exception as e:
+        raise _provider_error(e)
+
+
+@app.get("/api/me/devices/{device_id}/players")
+def players_preview(device_id: str, uid: int = Depends(current_user)):
+    """Favorite player cards, as the board shows them (for the app's preview)."""
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+    return player_cards(json.loads(row["selection"]), json.loads(row["settings"]))
 
 
 @app.get("/api/geocode")

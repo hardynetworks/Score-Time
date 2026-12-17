@@ -403,6 +403,28 @@ def league_card(label: str, color_hex: str) -> Image.Image:
     return img
 
 
+def player_card(p: dict[str, Any], logos=None) -> Image.Image:
+    """Favorite player: team color bar and logo, name and position, stat line, and which game."""
+    team = p.get("team") or {}
+    color = led_safe(hex_rgb(team.get("color") or "444444"), 120)
+    logo = logos(team.get("logo") or "", LOGO) if logos else None
+    tx = 4 + (LOGO + 3 if logo is not None else 1)
+    head = (p.get("name") or "").upper()
+    pos = (p.get("pos") or "").upper()
+    line, when = p.get("line") or "", p.get("when") or ""
+    w = tx + max(text_width(head) + (text_width(pos) + 4 if pos else 0), text_width(line), text_width(when)) + 2
+    img = Image.new("RGB", (w, 32), BLACK)
+    _fill(img, 0, 2, 2, 28, color)
+    if logo is not None:
+        img.paste(logo, (4, 8))
+    x = draw_text(img, tx, 1, head, WHITE)
+    if pos:
+        draw_text(img, x + 4, 1, pos, DIM)
+    draw_text(img, tx, 12, line, LIVE if p.get("live") else WHITE)
+    draw_text(img, tx, 23, when, RED if p.get("live") else DIM)
+    return img
+
+
 def message_card(msg: dict[str, Any]) -> Image.Image:
     """A saved custom message, as a big colored card in the scroll."""
     color = led_safe(hex_rgb(msg.get("color") or "FFFFFF"), 120)
@@ -436,7 +458,8 @@ def announce_frame(msg: dict[str, Any], t: float, width: int = 192) -> Image.Ima
 
 
 def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None,
-                idle: dict[str, Any] | None = None, messages: list[dict[str, Any]] | None = None) -> Image.Image:
+                idle: dict[str, Any] | None = None, messages: list[dict[str, Any]] | None = None,
+                players: list[dict[str, Any]] | None = None) -> Image.Image:
     """Concatenate cards (with league headers) into one wide image. Saved custom
     messages go first; `idle` adds the between-games cards (next games,
     standings, clock + weather) at the end."""
@@ -447,6 +470,7 @@ def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], 
             parts.append(league_card(g["league_label"], league_colors.get(g["league"], "444444")))
             last_league = g["league"]
         parts.append(game_card(g, tz, logos))
+    parts += [player_card(p, logos) for p in players or []]
     parts += idle_cards(idle, tz, logos)
     if not parts:
         return Image.new("RGB", (1, 32), BLACK)

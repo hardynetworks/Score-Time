@@ -332,6 +332,154 @@ def next_game(league: str, raw: dict[str, Any], team_id: str, teams: list[dict] 
     }
 
 
+# --------------------------------------------------------------------------- #
+# Favorite players: roster lists and one-line box score stats
+# --------------------------------------------------------------------------- #
+def fetch_roster_raw(league: str, team_id: str) -> dict[str, Any]:
+    return _get_json(f"{BASE}/{LEAGUES[league]['path']}/teams/{urllib.parse.quote(str(team_id))}/roster")
+
+
+def normalize_roster(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Football, hockey and baseball group players by position; basketball and soccer don't."""
+    items = []
+    for a in raw.get("athletes") or []:
+        items += a["items"] if isinstance(a, dict) and "items" in a else [a]
+    out = []
+    for a in items:
+        if not a.get("id"):
+            continue
+        name = a.get("displayName") or a.get("fullName") or ""
+        out.append({"id": str(a["id"]), "name": name, "short": (a.get("shortName") or name)[:24],
+                    "pos": ((a.get("position") or {}).get("abbreviation") or "")[:4], "jersey": str(a.get("jersey") or "")})
+    return sorted(out, key=lambda p: p["name"].split(" ")[-1] + " " + p["name"])
+
+
+def event_brief(ev: dict[str, Any], team_id: str) -> dict[str, Any]:
+    """Schedule event -> {id, date, opp, home, result} from one team's point of view."""
+    comp = (ev.get("competitions") or [{}])[0]
+    me = opp = None
+    for c in comp.get("competitors") or []:
+        if str((c.get("team") or {}).get("id")) == str(team_id):
+            me = c
+        else:
+            opp = c
+    def score(c):
+        sc = (c or {}).get("score")
+        return str(sc.get("displayValue", sc.get("value", "")) if isinstance(sc, dict) else (sc or "")).split(".")[0]
+    result = ""
+    if me and opp and score(me) and score(opp):
+        a, b = _num(score(me)), _num(score(opp))
+        result = f"{'W' if a > b else 'L' if a < b else 'T'} {score(me)}-{score(opp)}"
+    return {"id": str(ev.get("id")), "date": ev.get("date", ""), "home": (me or {}).get("homeAway") == "home",
+            "opp": ((((opp or {}).get("team") or {}).get("abbreviation")) or "?")[:4].upper(), "result": result}
+
+
+def last_completed(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """The most recent finished game in a team schedule response."""
+    best = None
+    for ev in raw.get("events") or []:
+        comp = (ev.get("competitions") or [{}])[0]
+        if ((comp.get("status") or ev.get("status") or {}).get("type") or {}).get("state") != "post":
+            continue
+        if best is None or ev.get("date", "") > best.get("date", ""):
+            best = ev
+    return best
+
+
+def _num(v: Any) -> float:
+    try:
+        return float(str(v).replace("+", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _n(v: Any) -> str:
+    return str(v if v not in (None, "") else "0")
+
+
+def stat_line(sport: str, groups: dict[str, dict[str, str]]) -> str:
+    """One short line from a player's box score groups ({group: {label: value}})."""
+    parts: list[str] = []
+    if sport == "football":
+        p, r, c = groups.get("passing"), groups.get("rushing"), groups.get("receiving")
+        d, k = groups.get("defensive"), groups.get("kicking")
+        if p:
+            s = f"{_n(p.get('C/ATT'))} {_n(p.get('YDS'))} YDS"
+            s += f" {p['TD']} TD" if _num(p.get("TD")) else ""
+            s += f" {p['INT']} INT" if _num(p.get("INT")) else ""
+            parts.append(s)
+        if r and (_num(r.get("CAR")) or not p):
+            parts.append(f"{_n(r.get('CAR'))} CAR {_n(r.get('YDS'))} YDS" + (f" {r['TD']} TD" if _num(r.get("TD")) else ""))
+        if c:
+            parts.append(f"{_n(c.get('REC'))} REC {_n(c.get('YDS'))} YDS" + (f" {c['TD']} TD" if _num(c.get("TD")) else ""))
+        if d and not (p or r or c):
+            s = f"{_n(d.get('TOT'))} TKL"
+            s += f" {d['SACKS']} SACK" if _num(d.get("SACKS")) else ""
+            ints = groups.get("interceptions") or {}
+            s += f" {ints['INT']} INT" if _num(ints.get("INT")) else ""
+            parts.append(s)
+        if k:
+            parts.append(f"FG {_n(k.get('FG'))} XP {_n(k.get('XP'))}")
+        return ", ".join(parts[:2])
+    if sport == "basketball":
+        b = next(iter(groups.values()), {})
+        if not b or not _num(b.get("MIN")) and not _num(b.get("PTS")):
+            return "DID NOT PLAY"
+        s = f"{_n(b.get('PTS'))} PTS {_n(b.get('REB'))} REB {_n(b.get('AST'))} AST"
+        threes = str(b.get("3PT") or "0").split("-")[0]
+        return s + (f" {threes} 3PM" if _num(threes) else "")
+    if sport == "hockey":
+        g = groups.get("goalies")
+        if g:
+            return f"{_n(g.get('SV'))} SV {_n(g.get('GA'))} GA" + (f" {g['SV%']}" if g.get("SV%") else "")
+        sk = next((v for k, v in groups.items() if k != "goalies"), {})
+        pm = str(sk.get("+/-") or "0")
+        return f"{_n(sk.get('G'))} G {_n(sk.get('A'))} A {_n(sk.get('SOG') or sk.get('S'))} SOG {pm if pm.startswith('-') or pm == '0' else '+' + pm.lstrip('+')}"
+    if sport == "baseball":
+        bat, pit = groups.get("batting"), groups.get("pitching")
+        if pit:
+            parts.append(f"{_n(pit.get('IP'))} IP {_n(pit.get('K'))} K {_n(pit.get('ER'))} ER")
+        if bat and (_num(bat.get("AB")) or _num(bat.get("BB")) or not pit):
+            s = _n(bat.get("H-AB"))
+            s += f" {bat['HR']} HR" if _num(bat.get("HR")) else ""
+            s += f" {bat['RBI']} RBI" if _num(bat.get("RBI")) else ""
+            s += f" {bat['BB']} BB" if _num(bat.get("BB")) else ""
+            parts.append(s)
+        return ", ".join(parts)
+    if sport == "soccer":
+        st = groups.get("soccer") or {}
+        if not _num(st.get("APP")):
+            return "DID NOT PLAY"
+        if _num(st.get("SV")) or _num(st.get("SHF")):
+            sv = _n(st.get("SV"))
+            return f"{sv} SAVE{'' if sv == '1' else 'S'} {_n(st.get('GA'))} GA"
+        sh = _n(st.get("SHOT"))
+        s = f"{_n(st.get('G'))} G {_n(st.get('A'))} A {sh} SHOT{'' if sh == '1' else 'S'}"
+        return s + (" YELLOW" if _num(st.get("YC")) else "") + (" RED" if _num(st.get("RC")) else "")
+    return ""
+
+
+def player_lines(league: str, raw: dict[str, Any]) -> dict[str, str]:
+    """athlete id -> stat line, for every player in a game summary."""
+    sport = LEAGUES[league]["sport"]
+    groups: dict[str, dict[str, dict[str, str]]] = {}
+    for team in (raw.get("boxscore") or {}).get("players") or []:
+        for st in team.get("statistics") or []:
+            labels = st.get("labels") or st.get("keys") or []
+            gname = st.get("name") or st.get("type") or "stats"
+            for a in st.get("athletes") or []:
+                aid = str((a.get("athlete") or {}).get("id", ""))
+                vals = a.get("stats") or []
+                if aid and vals:
+                    groups.setdefault(aid, {})[gname] = dict(zip(labels, vals))
+    for side in raw.get("rosters") or []:                 # soccer keeps player stats here
+        for p in side.get("roster") or []:
+            aid = str((p.get("athlete") or {}).get("id", ""))
+            if aid:
+                groups.setdefault(aid, {})["soccer"] = {x.get("abbreviation"): x.get("displayValue") for x in p.get("stats") or []}
+    return {aid: line for aid, g in groups.items() if (line := stat_line(sport, g))}
+
+
 def _stat_map(entry: dict[str, Any]) -> dict[str, Any]:
     out = {}
     for st in entry.get("stats") or []:
@@ -457,6 +605,29 @@ class ScoreCache:
     def next_game(self, league: str, team_id: str) -> dict[str, Any] | None:
         return self._ttl_get(f"next:{league}:{team_id}", 1800, lambda: next_game(
             league, fetch_team_schedule_raw(league, team_id), team_id, self.teams(league)))
+
+    def roster(self, league: str, team_id: str) -> list[dict[str, Any]]:
+        return self._ttl_get(f"roster:{league}:{team_id}", 43200, lambda: normalize_roster(fetch_roster_raw(league, team_id)))
+
+    def last_game(self, league: str, team_id: str) -> dict[str, Any] | None:
+        """Most recent finished game. In the off-season (or during playoffs) the default
+        schedule can be empty, so fall back to the regular season, then last season."""
+        def make():
+            raw = fetch_team_schedule_raw(league, team_id)
+            ev = last_completed(raw)
+            if ev is None:
+                base = f"{BASE}/{LEAGUES[league]['path']}/teams/{urllib.parse.quote(str(team_id))}/schedule"
+                year = int(((raw.get("requestedSeason") or raw.get("season") or {}).get("year")) or 0)
+                for q in ["seasontype=2"] + ([f"season={year - 1}"] if year else []):
+                    ev = last_completed(_get_json(f"{base}?{q}"))
+                    if ev:
+                        break
+            return ev
+        return self._ttl_get(f"last:{league}:{team_id}", 1800, make)
+
+    def box_lines(self, league: str, event_id: str, live: bool) -> dict[str, str]:
+        return self._ttl_get(f"box:{league}:{event_id}:{live}", self.live_ttl if live else 21600,
+                             lambda: player_lines(league, fetch_summary_raw(league, event_id)))
 
     def standings(self, league: str) -> list[dict[str, Any]]:
         return self._ttl_get(f"standings:{league}", 1800, lambda: normalize_standings(league, fetch_standings_raw(league)))

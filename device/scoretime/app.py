@@ -110,6 +110,7 @@ class State:
         self.alert_queue: list[dict] = []
         self.idle: dict[str, Any] | None = None   # between-games cards (next games, standings, weather)
         self.messages: list[dict] = []   # saved custom messages (scroll with the games)
+        self.players: list[dict] = []    # favorite player stat lines
         self._snapshot: dict[str, tuple] = {}
         self._shown_msgs: set[str] = set()
 
@@ -196,7 +197,8 @@ class CloudSource:
             self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
             self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings),
-                                 idle=feed.get("idle"), messages=self.state.take_messages(feed.get("messages") or []))
+                                 idle=feed.get("idle"), messages=self.state.take_messages(feed.get("messages") or []),
+                                 players=feed.get("players") or [])
         return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
 
 
@@ -349,7 +351,7 @@ def build_frame_source(state: State, cfg, width: int):
                 return Image.new("RGB", (width, 32))
         with state.lock:
             mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
-            link, idle, msgs = state.link_url, state.idle, state.messages
+            link, idle, msgs, players = state.link_url, state.idle, state.messages, state.players
             alert = state.alert_queue[0] if state.alert_queue and mode == "games" else None
         if alert is not None:
             started = alert.setdefault("_t0", time.time())
@@ -368,7 +370,7 @@ def build_frame_source(state: State, cfg, width: int):
         logo_fn = logo_cache.get if show_logos else None
         live = any(g["state"] == "in" for g in games)
         between = None if live else idle       # between games: next games, standings, clock + weather
-        if not games and not render.has_idle(between) and not msgs:
+        if not games and not render.has_idle(between) and not msgs and not players:
             minute = int(time.time() // 60)
             scroller.set_strip(lambda: render.clock_screen(tz(), width=width), ("clock", minute))
             return scroller.frame(step)
@@ -388,7 +390,7 @@ def build_frame_source(state: State, cfg, width: int):
             img.paste(row, (render.FOCUS_LOGO + 4, 23))
             return img
         # rebuild when data changes, and once a minute so times and the clock stay right
-        scroller.set_strip(lambda: render.build_strip(games, tz(), league_colors, logo_fn, between, msgs),
+        scroller.set_strip(lambda: render.build_strip(games, tz(), league_colors, logo_fn, between, msgs, players),
                            (version, int(time.time() // 60), show_logos, logo_cache.version))
         return scroller.frame(step)
 
