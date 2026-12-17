@@ -159,6 +159,8 @@ async function boot() {
 
 // ---------------------------------------------------------- demo api ---
 const T0 = Date.now();
+// Between-games cards for the preview (next games, standings, clock + weather); none in offline demo mode.
+async function idleFor(id) { if (DEMO) return { clock: true }; try { return await api("GET", `/api/me/devices/${id}/idle`); } catch (e) { return null; } }
 // Team logo from ESPN's CDN, or the team color if there's no logo (demo data).
 function swatch(t) {
   return /^https:\/\/a\.espncdn\.com\//.test(t.logo || "") ? `<img class="tl" src="${esc(t.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
@@ -274,7 +276,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "night"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
@@ -384,7 +386,7 @@ async function homeView() {
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
     preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false; preview.show = gmShow(first.settings);
-    const load = async () => preview && preview.set(await api("GET", `/api/me/devices/${first.id}/preview`));
+    const load = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${first.id}/preview`), idleFor(first.id)]); preview && preview.set(g, i); };
     load(); timers.push(setInterval(load, 15000));
   }
 }
@@ -426,13 +428,14 @@ async function deviceView(id, tab) {
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
   preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings);
-  const refreshPreview = async () => preview && preview.set(await api("GET", `/api/me/devices/${id}/preview`));
+  BOARD_TZ = dev.settings.timezone || undefined;
+  const refreshPreview = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id)]); preview && preview.set(g, i); };
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
   const el = document.getElementById("tab");
   if (tab === "games") return gamesTab(el, dev, saveSel);
   if (tab === "leagues") return leaguesTab(el, dev, saveSel);
-  return settingsTab(el, dev);
+  return settingsTab(el, dev, refreshPreview);
 }
 
 function onBoardReason(g, sel) {
@@ -536,7 +539,7 @@ async function leaguesTab(el, dev, saveSel) {
   draw();
 }
 
-function settingsTab(el, dev) {
+function settingsTab(el, dev, refreshPreview = () => {}) {
   const s = dev.settings, id = dev.id;
   el.innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:16px">
       <label class="field">Display name<input type="text" id="nm" value="${esc(dev.name)}" maxlength="40"></label>
@@ -555,6 +558,21 @@ function settingsTab(el, dev) {
          ["gm_winprob", "Win probability", "A thin bar in team colors with ESPN's live win chance (NFL, NBA, MLB, college)."]].map(([k, l, d]) =>
         `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
           <span class="switch"><input type="checkbox" data-gm="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div><strong>Between games</strong><div class="muted">What the board adds when none of your games are live.</div></div>
+      ${[["idle_next", "Next game countdown", "Your teams' next games, with logos and how long until they start."],
+         ["idle_standings", "Standings", "Your teams' division or table, with records and games back or points."],
+         ["idle_weather", "Clock and weather", "The time and date, plus local weather if you set a location below."]].map(([k, l, d]) =>
+        `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
+          <span class="switch"><input type="checkbox" data-idle="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}
+      <label class="field">Weather location
+        <div class="row"><input type="text" id="wq" placeholder="City or ZIP code" value="${esc(s.weather?.place || "")}" style="flex:1">
+          <button class="gmb" id="wgo" type="button">Find</button></div></label>
+      <div id="wres" class="row" style="flex-wrap:wrap"></div>
+      <div class="row" style="justify-content:space-between"><span class="muted">Units</span>
+        <div class="seg" style="width:140px">${["F", "C"].map(u => `<button data-wu="${u}" class="${(s.weather?.units || "F") === u ? "on" : ""}">°${u}</button>`).join("")}</div></div>
+      <div class="muted" style="font-size:12px">Weather from Open-Meteo.com</div>
     </div>
     <div class="card" style="display:flex;flex-direction:column;gap:14px">
       <div><strong>Night schedule</strong><div class="muted">Dim the board or turn the screen off overnight.</div></div>
@@ -577,6 +595,23 @@ function settingsTab(el, dev) {
     el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });
+  const findPlace = async () => {
+    const q = document.getElementById("wq").value.trim(), out = document.getElementById("wres");
+    if (!q) { await put({ weather: { place: "", lat: null, lon: null } }); out.innerHTML = ""; toast("Weather location cleared"); refreshPreview(); return; }
+    out.innerHTML = `<span class="muted">Looking up…</span>`;
+    let res = []; try { res = await api("GET", "/api/geocode?q=" + encodeURIComponent(q)); } catch (e) { out.innerHTML = `<span style="color:#ff8a8a">${esc(e.message)}</span>`; return; }
+    if (!res.length) { out.innerHTML = `<span class="muted">No places found. Try a city name or ZIP.</span>`; return; }
+    out.innerHTML = res.map((r, i) => `<button class="gmb" data-wp="${i}">${esc(r.place)}</button>`).join("");
+    out.querySelectorAll("[data-wp]").forEach(b => b.onclick = async () => {
+      const r = res[+b.dataset.wp]; await put({ weather: { ...r, units: dev.settings.weather?.units || "F" } });
+      document.getElementById("wq").value = r.place; out.innerHTML = ""; toast("Weather location saved"); refreshPreview(); });
+  };
+  document.getElementById("wgo").onclick = findPlace;
+  document.getElementById("wq").onkeydown = e => { if (e.key === "Enter") findPlace(); };
+  el.querySelectorAll("[data-wu]").forEach(b => b.onclick = async () => {
+    const w = dev.settings.weather || {}; if (w.lat == null) { toast("Set a location first"); return; }
+    await put({ weather: { ...w, units: b.dataset.wu } }); el.querySelectorAll("[data-wu]").forEach(x => x.classList.toggle("on", x === b)); refreshPreview(); });
   el.querySelectorAll("[data-gm]").forEach(i => i.onchange = async () => { await put({ [i.dataset.gm]: i.checked }); preview.show = gmShow(dev.settings); toast("Saved"); });
   document.getElementById("logos").onchange = async e => { await put({ logos: e.target.checked }); preview.logos = e.target.checked; if (preview.games) preview.set(preview.games); toast(e.target.checked ? "Team logos on" : "Team logos off"); };
   const night = { mode: "off", start: "23:00", end: "07:00", brightness: 15, ...(s.night || {}) };

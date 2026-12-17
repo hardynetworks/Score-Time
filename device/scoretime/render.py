@@ -67,6 +67,9 @@ def _status_lines(game: dict[str, Any], tz) -> tuple[str, str, tuple]:
     if game["state"] == "pre":
         if game["status"][0] == "PPD":
             return "PPD", "", RED
+        if game.get("time_valid") is False:       # date known, kickoff time not set yet
+            start = datetime.fromisoformat(game["start"]).astimezone(tz)
+            return start.strftime("%a").upper(), start.strftime("%b %d").upper().replace(" 0", " "), UPCOMING
         a, b = _pre_status(game, tz)
         return a, b, UPCOMING
     if game["state"] == "post":
@@ -279,6 +282,113 @@ def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192, t: floa
     return img
 
 
+# --------------------------------------------------------------------------- #
+# Between games: next game countdown, standings, clock + weather
+# --------------------------------------------------------------------------- #
+def countdown(start_iso: str, now: datetime | None = None) -> str:
+    start = datetime.fromisoformat(start_iso)
+    now = now or datetime.now(start.tzinfo)
+    mins = int((start - now).total_seconds() // 60)
+    if mins <= 0:
+        return "STARTING"
+    if mins < 60:
+        return f"IN {mins} MIN"
+    if mins < 24 * 60:
+        h = mins // 60
+        return f"IN {h} HR" + ("" if h == 1 else "S")
+    d = round(mins / 1440)
+    return f"IN {d} DAY" + ("" if d == 1 else "S")
+
+
+def next_card(game: dict[str, Any], tz, logos=None) -> Image.Image:
+    """'NEXT GAME / IN 2 DAYS' label, then the usual pre-game card."""
+    label, when = "NEXT GAME", countdown(game["start"])
+    lw = max(text_width(label), text_width(when)) + 6
+    card = game_card(game, tz, logos)
+    img = Image.new("RGB", (lw + card.width, 32), BLACK)
+    draw_text(img, 0, 6, label, DIM)
+    draw_text(img, 0, 19, when, LIVE)
+    img.paste(card, (lw, 0))
+    return img
+
+
+def standings_card(group: dict[str, Any], logos=None) -> Image.Image:
+    """Division / table header, then each team: logo, abbr, record, games back or points."""
+    entries = []
+    for t in group["teams"]:
+        w = max(text_width(t["abbr"]), text_width(t["record"]), text_width(t.get("extra", "")))
+        entries.append((t, (LOGO + 2 if logos else 0) + w))
+    title = f"{group.get('league_label', '')} {group['name']}".strip()
+    width = max(text_width(title), sum(w for _, w in entries) + 8 * (len(entries) - 1))
+    img = Image.new("RGB", (width, 32), BLACK)
+    draw_text(img, 0, 0, title, UPCOMING)
+    x = 0
+    for t, w in entries:
+        tx = x
+        if logos:
+            logo = logos(t.get("logo") or "", LOGO)
+            if logo is not None:
+                img.paste(logo, (x, 9))
+            tx += LOGO + 2
+        mine = t["id"] == group.get("team_id")
+        draw_text(img, tx, 9, t["abbr"], LIVE if mine else WHITE)
+        draw_text(img, tx, 17, t["record"], WHITE if mine else DIM)
+        draw_text(img, tx, 25, t.get("extra", ""), DIM)
+        x += w + 8
+    return img
+
+
+def _temp_color(t: float, units: str) -> tuple[int, int, int]:
+    f = t * 9 / 5 + 32 if units == "C" else t
+    if f < 32:
+        return (120, 180, 255)
+    if f < 60:
+        return (120, 230, 200)
+    if f < 80:
+        return (255, 200, 0)
+    return (255, 120, 40)
+
+
+def weather_card(w: dict[str, Any] | None, tz) -> Image.Image:
+    """Big clock with the date, plus temperature, conditions and today's high/low."""
+    now = datetime.now(tz)
+    hm, ampm = now.strftime("%I:%M").lstrip("0"), now.strftime("%p")
+    date = now.strftime("%a %b %d").upper().replace(" 0", " ")
+    cw = max(text_width(hm, 2) + 2 + text_width(ampm), text_width(date))
+    parts = []
+    if w:
+        temp = f"{w['temp']}°"
+        hilo = f"H {w['hi']}  L {w['lo']}"
+        ww = max(text_width(temp, 2), text_width(w.get("words", "")), text_width(hilo))
+        parts = [temp, hilo, ww]
+    width = cw + (12 + parts[2] if parts else 0)
+    img = Image.new("RGB", (width, 32), BLACK)
+    draw_text(img, 0, 2, hm, WHITE, scale=2)
+    draw_text(img, text_width(hm, 2) + 2, 2, ampm, DIM)
+    draw_text(img, 0, 22, date, DIM)
+    if parts:
+        x = cw + 12
+        draw_text(img, x, 2, parts[0], _temp_color(w["temp"], w.get("units", "F")), scale=2)
+        draw_text(img, x + text_width(parts[0], 2) + 4, 2, w.get("units", "F"), DIM)
+        draw_text(img, x, 18, w.get("words", ""), UPCOMING)
+        draw_text(img, x, 25, parts[1], DIM)
+    return img
+
+
+def has_idle(idle: dict[str, Any] | None) -> bool:
+    return bool(idle and (idle.get("next") or idle.get("standings") or idle.get("weather") is not None or idle.get("clock")))
+
+
+def idle_cards(idle: dict[str, Any] | None, tz, logos=None) -> list[Image.Image]:
+    if not idle:
+        return []
+    cards = [next_card(g, tz, logos) for g in idle.get("next") or []]
+    cards += [standings_card(g, logos) for g in idle.get("standings") or []]
+    if idle.get("weather") is not None or idle.get("clock"):
+        cards.append(weather_card(idle.get("weather"), tz))
+    return cards
+
+
 def team_score_color(game, side, leader):
     if game["state"] == "post":
         return WHITE if leader in (None, side) else DIM
@@ -293,8 +403,10 @@ def league_card(label: str, color_hex: str) -> Image.Image:
     return img
 
 
-def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None) -> Image.Image:
-    """Concatenate cards (with league headers) into one wide image."""
+def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None,
+                idle: dict[str, Any] | None = None) -> Image.Image:
+    """Concatenate cards (with league headers) into one wide image. `idle` adds
+    the between-games cards (next games, standings, clock + weather) at the end."""
     parts: list[Image.Image] = []
     last_league = None
     for g in games:
@@ -302,6 +414,7 @@ def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], 
             parts.append(league_card(g["league_label"], league_colors.get(g["league"], "444444")))
             last_league = g["league"]
         parts.append(game_card(g, tz, logos))
+    parts += idle_cards(idle, tz, logos)
     if not parts:
         return Image.new("RGB", (1, 32), BLACK)
     total = sum(p.width for p in parts) + CARD_GAP * 2 * len(parts)

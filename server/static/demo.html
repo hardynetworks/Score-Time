@@ -113,7 +113,9 @@
         const night = nightMode(s);
         preview.blank = night === "blank";
         if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
-        if (games.length) preview.set(games); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
+        BOARD_TZ = s.timezone || undefined;
+        const idle = feed.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
+        if (games.length || idleOn) preview.set(games, idle); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
         const live = games.filter(g => g.state === "in").length;
         $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
         status(true, "Live data");

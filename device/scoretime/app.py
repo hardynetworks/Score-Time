@@ -108,6 +108,7 @@ class State:
         self.settings: dict[str, Any] = {"brightness": None, "speed": 1, "timezone": None}
         self.version = 0                 # bumps whenever the strip must be rebuilt
         self.alert_queue: list[dict] = []
+        self.idle: dict[str, Any] | None = None   # between-games cards (next games, standings, weather)
         self._snapshot: dict[str, tuple] = {}
 
     def set_games(self, games: list[dict], **kw):
@@ -182,7 +183,8 @@ class CloudSource:
             link = (feed.get("link_base") or self.server + "/L/") + self.creds["claim_token"]
             self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
-            self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings))
+            self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings),
+                                 idle=feed.get("idle"))
         return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
 
 
@@ -253,12 +255,13 @@ class Scroller:
         self.offset = 0
         self.key = None
 
-    def set_strip(self, strip: Image.Image, key):
+    def set_strip(self, strip, key):
+        """strip: an image, or a function that makes one (only called when key changes)."""
         if key != self.key:
-            self.strip = strip
+            self.strip = strip() if callable(strip) else strip
             self.key = key
-            if strip.width > self.width:
-                self.offset %= strip.width
+            if self.strip.width > self.width:
+                self.offset %= self.strip.width
             else:
                 self.offset = 0
 
@@ -334,7 +337,7 @@ def build_frame_source(state: State, cfg, width: int):
                 return Image.new("RGB", (width, 32))
         with state.lock:
             mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
-            link = state.link_url
+            link, idle = state.link_url, state.idle
             alert = state.alert_queue[0] if state.alert_queue and mode == "games" else None
         if alert is not None:
             started = alert.setdefault("_t0", time.time())
@@ -349,11 +352,14 @@ def build_frame_source(state: State, cfg, width: int):
             return render.message_screen("SCORE TIME", "LOADING SCORES...")
         if mode == "error" and not games:
             return render.message_screen(msg or "ERROR", "RETRYING...", color=render.RED)
-        if not games:
-            minute = int(time.time() // 60)
-            scroller.set_strip(render.clock_screen(tz(), width=width), ("clock", minute))
-            return scroller.frame(step)
         show_logos = state.settings.get("logos", True) is not False
+        logo_fn = logo_cache.get if show_logos else None
+        live = any(g["state"] == "in" for g in games)
+        between = None if live else idle       # between games: next games, standings, clock + weather
+        if not games and not render.has_idle(between):
+            minute = int(time.time() // 60)
+            scroller.set_strip(lambda: render.clock_screen(tz(), width=width), ("clock", minute))
+            return scroller.frame(step)
         if len(games) == 1 and "focus_team" in games[0]:
             # game mode: hold the one game still (alerts above still flash over it)
             st = state.settings
@@ -369,9 +375,8 @@ def build_frame_source(state: State, cfg, width: int):
             img = focus_cache["img"].copy()
             img.paste(row, (render.FOCUS_LOGO + 4, 23))
             return img
-        # rebuild when data changes, and once a minute so pre-game times stay right
-        show_logos = state.settings.get("logos", True) is not False
-        scroller.set_strip(render.build_strip(games, tz(), league_colors, logo_cache.get if show_logos else None),
+        # rebuild when data changes, and once a minute so times and the clock stay right
+        scroller.set_strip(lambda: render.build_strip(games, tz(), league_colors, logo_fn, between),
                            (version, int(time.time() // 60), show_logos, logo_cache.version))
         return scroller.frame(step)
 

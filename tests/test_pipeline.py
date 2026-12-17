@@ -310,3 +310,83 @@ def test_qr_endpoint_and_setup_page():
     assert c.get("/api/qr", params={"d": "x" * 101}).status_code == 400
     page = c.get("/setup-demo")
     assert page.status_code == 200 and "Set up a new board" in page.text
+
+
+def _fixture(name):
+    import json
+    with open(os.path.join(ROOT, "tests", "fixtures", name)) as f:
+        return json.load(f)
+
+
+def test_next_game_and_standings():
+    from datetime import timezone as tzu
+    raw = _fixture("espn_nfl_team_schedule.json")
+    first = raw["events"][0]["date"]
+    now = datetime.fromisoformat(first.replace("Z", "+00:00")).astimezone(tzu.utc)
+    g = espn.next_game("nfl", raw, "12", [], now=now - __import__("datetime").timedelta(days=1))
+    assert g and g["state"] == "pre" and "12" in (g["home"]["id"], g["away"]["id"])
+    tbd = espn.next_game("nfl", raw, "12", [], now=datetime(2027, 1, 1, tzinfo=tzu.utc))
+    assert tbd["time_valid"] is False
+    tz = datetime.now().astimezone().tzinfo
+    assert render.next_card(tbd, tz).height == 32 and render._status_lines(tbd, tz)[1] != ""
+    groups = espn.normalize_standings("nfl", _fixture("espn_nfl_standings.json"))
+    west = espn.standings_for_team(groups, "12")
+    assert west["name"] == "AFC WEST" and len(west["teams"]) == 4
+    pct = [t["record"] for t in west["teams"]]
+    assert pct == sorted(pct, key=lambda r: -int(r.split("-")[0]) / max(1, sum(map(int, r.split("-")))))
+    assert west["teams"][0]["extra"] == "" and any("GB" in t["extra"] for t in west["teams"])
+    assert render.standings_card(west).height == 32
+
+
+def test_countdown_weather_and_idle_strip():
+    from datetime import timedelta, timezone as tzu
+    import weather
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=tzu.utc)
+    assert render.countdown((now + timedelta(minutes=30)).isoformat(), now) == "IN 30 MIN"
+    assert render.countdown((now + timedelta(hours=5)).isoformat(), now) == "IN 5 HRS"
+    assert render.countdown((now + timedelta(days=2, hours=3)).isoformat(), now) == "IN 2 DAYS"
+    assert weather.words(0) == "CLEAR" and weather.words(73) == "SNOW" and weather.words(1234) == ""
+    tz = datetime.now().astimezone().tzinfo
+    w = {"temp": 23, "hi": 52, "lo": 18, "words": "CLEAR", "units": "F"}
+    assert render.weather_card(w, tz).width > render.weather_card(None, tz).width
+    idle = {"next": [], "standings": [], "weather": w, "clock": True}
+    strip = render.build_strip([], tz, {}, None, idle)
+    assert strip.height == 32 and strip.getbbox() is not None
+    assert render.has_idle(idle) and not render.has_idle({"next": [], "standings": [], "weather": None, "clock": False})
+
+
+def test_idle_settings_and_feed(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    import weather
+    monkeypatch.setattr(weather, "current", lambda lat, lon, units="F": {"temp": 70, "hi": 75, "lo": 50, "words": "CLEAR", "units": units, "code": 0, "is_day": True})
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-i"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "idle@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/settings"
+    assert c.put(url, json={"weather": {"place": "X", "lat": 200, "lon": 0}}).status_code == 422
+    r = c.put(url, json={"idle_standings": False, "weather": {"place": "Denver, Colorado, US", "lat": 39.74, "lon": -104.98, "units": "C"}}).json()
+    assert r["settings"]["idle_standings"] is False and r["settings"]["weather"]["units"] == "C"
+    feed = c.get("/api/device/feed", headers=h).json()
+    assert feed["idle"]["weather"]["temp"] == 70 and feed["idle"]["weather"]["place"].startswith("Denver")
+    assert feed["idle"]["standings"] == [] and feed["idle"]["clock"] is True
+    assert c.get(f"/api/me/devices/{d['id']}/idle").json()["weather"]["units"] == "C"
+    r = c.put(url, json={"weather": {"lat": None, "lon": None}}).json()
+    assert r["settings"]["weather"] == {}
+
+
+def test_render_loop_runs_demo(tmp_path):
+    """Drive the real frame loop for a few hundred frames (scrolling strip, wrap-around)."""
+    from scoretime import app as dev_app
+    cfg = dev_app.load_config(None)
+    cfg.update(source="demo", state_file=str(tmp_path / "device.json"),
+               wifi_state_file=str(tmp_path / "wifi_state"))
+    shown = []
+    dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                              "set_brightness": lambda s, b: None})()
+    dev_app.run(cfg, dummy, frames=300, on_frame=shown.append)
+    assert len(shown) == 300 and all(im.size == (192, 32) for im in shown)
+    assert any(im.getbbox() for im in shown)
