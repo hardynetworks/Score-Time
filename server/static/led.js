@@ -114,6 +114,19 @@ function focusBuf(g, logos, t = 0, show = null) {
     fill(b, left, 31, iw - hw, 1, ledSafe(hexRgb(g.away.color), 160)); fill(b, left + iw - hw, 31, hw, 1, ledSafe(hexRgb(g.home.color), 160)); }
   return b;
 }
+// Pair screen (same layout as render.pair_screen): QR on a light square + typed code.
+function pairBuf(rows, code, link) {
+  const b = makeBuf(192), n = rows.length + 2, y0 = (32 - n) >> 1;
+  if (n > 32) return messageBuf("ENTER THIS CODE IN THE APP", code);
+  fill(b, 2, y0, n, n, [200, 200, 200]);
+  rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] === "1") fill(b, 3 + x, y0 + 1 + y, 1, 1, [0, 0, 0]); });
+  const x = 2 + n + 6; text(b, x, 2, "SCAN TO SET UP", C.UP);
+  text(b, x, 13, "OR ENTER CODE", C.DIM); text(b, x + tw("OR ENTER CODE") + 5, 13, code, C.W);
+  let host = ""; try { host = new URL(link).host.toUpperCase(); } catch (e) {}
+  text(b, x, 24, host.slice(0, Math.max(0, (192 - x) / 6 | 0)), C.DIM);
+  return b;
+}
+async function qrRows(text) { const r = await fetch("/api/qr?d=" + encodeURIComponent(text)); if (!r.ok) throw new Error("qr"); return (await r.json()).m; }
 function leagueCard(lbl, color) { const w = tw(lbl, 2) + 10, b = makeBuf(w); fill(b, 0, 4, w, 24, ledSafe(hexRgb(color), 120)); text(b, 5, 9, lbl, C.W, 2); return b; }
 function messageBuf(top, big, col) {
   const b = makeBuf(192);

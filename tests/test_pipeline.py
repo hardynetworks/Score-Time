@@ -298,3 +298,15 @@ def test_focus_ticker_and_switches():
     off = {"play": False, "stats": False, "winprob": False}
     assert render.focus_ticker(g, 1.0, off) is None
     assert render.focus_screen(g, tz, show=off).getpixel((96, 31)) == (0, 0, 0)
+def test_qr_endpoint_and_setup_page():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    link = "HTTPS://SCORES.HARDYNETWORKS.NET/L/ACDEFHJKLMNP"
+    rows = c.get("/api/qr", params={"d": link}).json()["m"]
+    assert len(rows) + 2 <= 32 and all(len(r) == len(rows) for r in rows)   # fits the 32-row board
+    # same modules the Pi draws
+    assert rows == ["".join("1" if x else "0" for x in r) for r in render.qr_matrix(link)]
+    assert c.get("/api/qr", params={"d": "x" * 101}).status_code == 400
+    page = c.get("/setup-demo")
+    assert page.status_code == 200 and "Set up a new board" in page.text
