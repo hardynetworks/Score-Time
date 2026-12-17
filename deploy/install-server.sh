@@ -57,8 +57,14 @@ cd "$DIR"
 # call must not freeze the prompts.
 t() { timeout "$@" </dev/null 2>/dev/null; }
 port_in_use() { t 5 ss -ltnH "( sport = :$1 )" | grep -q . ; }
-# True when the thing on the port is our own Score Time container (a rerun).
-port_is_ours() { t 10 docker ps --filter "publish=$1" --format '{{.Names}} {{.Image}}' | grep -qi scoretime ; }
+# True when the thing on the port is our own Score Time container (a rerun),
+# or when Docker doesn't answer in time (then we can't tell, so don't block).
+port_is_ours() {
+  local out rc=0
+  out=$(t 10 docker ps --filter "publish=$1" --format '{{.Names}} {{.Image}}') || rc=$?
+  if [ "$rc" = 124 ]; then warn "Docker didn't answer in 10s; skipping the port check."; return 0; fi
+  grep -qi scoretime <<<"$out"
+}
 if [ ! -f .env ] || [ "$RECONF" = 1 ]; then
   # shellcheck disable=SC1091
   [ -f .env ] && . ./.env
