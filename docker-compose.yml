@@ -1,8 +1,12 @@
-# Runs the cloud backend + phone web app. Shares a host with other services fine:
-# it only binds to localhost:${SCORETIME_PORT:-8000}; put your existing reverse
-# proxy (nginx / Caddy / Traefik) in front of it on a subdomain. See deploy/.
+# Runs the cloud backend + phone web app. Shares a host with other services fine.
 #
-#   SCORETIME_PORT=8010 docker compose up -d --build
+#   SCORETIME_BIND  which host address the port listens on (default 127.0.0.1).
+#                   Behind NetBird's reverse proxy use this server's NetBird IP
+#                   (`netbird status` -> "NetBird IP"), see deploy/NETBIRD.md.
+#   SCORETIME_PORT  host port (default 8000)
+#
+#   cp deploy/.env.example .env   # then edit
+#   docker compose up -d --build
 services:
   scoretime:
     build:
@@ -15,7 +19,7 @@ services:
     volumes:
       - scoretime-data:/data
     ports:
-      - "127.0.0.1:${SCORETIME_PORT:-8000}:8000"
+      - "${SCORETIME_BIND:-127.0.0.1}:${SCORETIME_PORT:-8000}:8000"
     mem_limit: 256m
 
 volumes:

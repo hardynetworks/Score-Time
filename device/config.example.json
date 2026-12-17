@@ -1,6 +1,6 @@
 {
   "source": "cloud",
-  "server_url": "https://YOUR-SERVER.example.com",
+  "server_url": "https://scores.hardynetworks.net",
   "timezone": null,
   "fps": 40,
   "hardware": {

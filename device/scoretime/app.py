@@ -34,7 +34,7 @@ log = logging.getLogger("scoretime")
 
 DEFAULT_CONFIG = {
     "source": "cloud",                         # cloud | espn | demo
-    "server_url": "http://localhost:8000",
+    "server_url": "https://scores.hardynetworks.net",
     "state_file": "/var/lib/scoretime/device.json",
     "wifi_state_file": "/run/scoretime/wifi_state",
     "timezone": None,                          # None = system tz

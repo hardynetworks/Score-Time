@@ -55,7 +55,7 @@ Flash **Raspberry Pi OS Lite (64-bit)**, enable SSH in Raspberry Pi Imager, then
 ```bash
 git clone https://github.com/hardynetworks/score-time.git
 cd score-time
-sudo SERVER_URL=https://scores.yourdomain.com ./device/setup/install.sh
+sudo ./device/setup/install.sh        # points at https://scores.hardynetworks.net
 sudo reboot
 ```
 
@@ -86,13 +86,9 @@ All ESPN-specific parsing lives in `shared/espn.py` (`normalize_scoreboard`). Sw
 
 ## Running the cloud backend
 
-The backend is small (one Python process plus SQLite, roughly 60-100 MB of RAM), so it can share a VPS or home server with other services:
+Production runs at **https://scores.hardynetworks.net** on a shared Docker host behind NetBird's reverse proxy, with DNS on Cloudflare. Step-by-step instructions are in [`deploy/NETBIRD.md`](deploy/NETBIRD.md). The Pi installer and the device config use that URL by default.
 
-```bash
-SCORETIME_PORT=8010 docker compose up -d --build     # binds to 127.0.0.1:8010 only
-```
-
-Then point a subdomain at it with your existing reverse proxy: `deploy/Caddyfile` or `deploy/nginx-scoretime.conf`. Use HTTPS, because the phone app stores the account token in the browser.
+The backend is small (one Python process plus SQLite, roughly 60-100 MB of RAM), so it sits fine next to other services. `docker compose up -d --build` with `SCORETIME_BIND` / `SCORETIME_PORT` in `.env`. For other setups, `deploy/Caddyfile` and `deploy/nginx-scoretime.conf` are samples for a classic reverse proxy.
 
 ### Known gaps in this starter (next steps)
 

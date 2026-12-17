@@ -2,7 +2,7 @@
 # Score Time - one-shot installer for Raspberry Pi 4 (Raspberry Pi OS Lite, Bookworm or newer)
 #
 #   git clone https://github.com/hardynetworks/score-time.git
-#   cd score-time && sudo SERVER_URL=https://your-server.example.com ./device/setup/install.sh
+#   cd score-time && sudo ./device/setup/install.sh   (SERVER_URL=... to override)
 #
 # What it does:
 #   1. installs the LED driver (hzeller/rpi-rgb-led-matrix Python bindings)
@@ -15,7 +15,7 @@ set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo"; exit 1; }
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-SERVER_URL="${SERVER_URL:-http://localhost:8000}"
+SERVER_URL="${SERVER_URL:-https://scores.hardynetworks.net}"
 SKIP_COMITUP="${SKIP_COMITUP:-0}"
 BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 
@@ -39,7 +39,7 @@ fi
 echo "==> Config"
 mkdir -p /etc/scoretime /var/lib/scoretime
 if [ ! -f /etc/scoretime/config.json ]; then
-  sed "s#https://YOUR-SERVER.example.com#${SERVER_URL}#" /opt/scoretime/device/config.example.json > /etc/scoretime/config.json
+  sed "s#https://scores.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.example.json > /etc/scoretime/config.json
 fi
 echo "d /run/scoretime 0755 root root -" > /etc/tmpfiles.d/scoretime.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/scoretime.conf
