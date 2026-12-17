@@ -258,3 +258,43 @@ def test_game_mode_api():
     assert [x["id"] for x in feed["games"]] == [g["id"]] and feed["games"][0]["focus_team"] == g["away"]["id"]
     bad = c.put(f"/api/me/devices/{d['id']}/selection", json={"focus": {"league": "nba", "game_id": "../x"}})
     assert bad.status_code == 422
+
+
+def _summary(name):
+    import json
+    with open(os.path.join(ROOT, "tests", "fixtures", f"espn_{name}_summary.json")) as f:
+        raw = json.load(f)
+    ids = {c["homeAway"]: c["team"]["id"] for c in raw["header"]["competitions"][0]["competitors"]}
+    return raw, {"id": "1", "home": {"id": ids["home"]}, "away": {"id": ids["away"]}}
+
+
+def test_game_summary_extras():
+    raw, g = _summary("nba")
+    ex = espn.normalize_summary("nba", raw, g)
+    assert ex["last_play"] and "enters the game" not in ex["last_play"] and not ex["last_play"].startswith("End")
+    labels = [r[0] for r in ex["stats"]]
+    assert "FG%" in labels and "REB" in labels and all(len(r) == 3 for r in ex["stats"])
+    assert 0 <= ex["winprob"] <= 1
+    raw, g = _summary("nfl")
+    ex = espn.normalize_summary("nfl", raw, g)
+    assert ex["last_play"] and [r[0] for r in ex["stats"]][:3] == ["YARDS", "PASS", "RUSH"]
+
+
+def test_focus_ticker_and_switches():
+    tz = datetime.now().astimezone().tzinfo
+    g = {**_games("nfl")[0], "state": "in", "focus_team": "", "status": ["Q2", "4:12"],
+         "extras": {"last_play": "Pass complete, 12 yards", "stats": [["YARDS", "120", "98"]], "winprob": 0.7}}
+    full = render.focus_screen(g, tz, t=0.5)
+    assert full.size == (192, 32)
+    # ticker row has lit pixels while scrolling; stats show after the play scrolls by
+    row = render.focus_ticker(g, 0.5)
+    assert row is not None and row.getbbox() is not None
+    play_len = render._ticker_items(g, None, 124)[0][2]
+    stat_row = render.focus_ticker(g, play_len + 0.1)
+    assert stat_row.getbbox()[0] <= 1          # away value starts at the left edge
+    # win probability bar on the last row of the inner area
+    assert full.getpixel((40, 31)) != (0, 0, 0) and full.getpixel((150, 31)) != (0, 0, 0)
+    # all switched off: no ticker, no bar
+    off = {"play": False, "stats": False, "winprob": False}
+    assert render.focus_ticker(g, 1.0, off) is None
+    assert render.focus_screen(g, tz, show=off).getpixel((96, 31)) == (0, 0, 0)

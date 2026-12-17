@@ -10,7 +10,9 @@ swapping to another provider later only touches this file.
 from __future__ import annotations
 
 import json
+import re
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any
@@ -146,6 +148,7 @@ def normalize_scoreboard(league: str, raw: dict[str, Any], tz=None) -> list[dict
                 situation = {
                     "possession": str(sit.get("possession", "")),
                     "down": sit.get("shortDownDistanceText", ""),
+                    "spot": sit.get("possessionText", ""),
                     "redzone": bool(sit.get("isRedZone")),
                 }
             elif sport == "baseball":
@@ -195,6 +198,82 @@ def normalize_teams(league: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# Game summary (game mode extras): last play, team stats, win probability
+# --------------------------------------------------------------------------- #
+# (ESPN stat name, board label). Baseball stats are grouped: "group.name".
+SUMMARY_STATS: dict[str, list[tuple[str, str]]] = {
+    "football": [("totalYards", "YARDS"), ("netPassingYards", "PASS"), ("rushingYards", "RUSH"),
+                 ("turnovers", "TURNOVERS"), ("thirdDownEff", "3RD DOWN"), ("possessionTime", "POSS")],
+    "basketball": [("fieldGoalPct", "FG%"), ("threePointFieldGoalsMade-threePointFieldGoalsAttempted", "3PT"),
+                   ("totalRebounds", "REB"), ("assists", "AST"), ("turnovers", "TO")],
+    "hockey": [("shotsTotal", "SHOTS"), ("hits", "HITS"), ("powerPlayGoals", "PP GOALS"),
+               ("faceoffPercent", "FACEOFF%"), ("penaltyMinutes", "PIM")],
+    "soccer": [("possessionPct", "POSS%"), ("totalShots", "SHOTS"), ("shotsOnTarget", "ON TARGET"),
+               ("wonCorners", "CORNERS"), ("foulsCommitted", "FOULS")],
+    "baseball": [("batting.hits", "HITS"), ("fielding.errors", "ERRORS"), ("batting.strikeouts", "K"),
+                 ("batting.walks", "WALKS")],
+}
+_SKIP_PLAY = re.compile(r"enters the game|^pitch \d+ ?:|pitches to|timeout|^end of|^start of|^game end", re.I)
+
+
+def fetch_summary_raw(league: str, event_id: str) -> dict[str, Any]:
+    return _get_json(f"{BASE}/{LEAGUES[league]['path']}/summary?event={urllib.parse.quote(event_id)}")
+
+
+def _last_play(sport: str, raw: dict[str, Any]) -> str:
+    texts: list[str] = []
+    if sport == "football":
+        drives = raw.get("drives") or {}
+        cur = drives.get("current") or {}
+        plays = (cur.get("plays") or []) or ((drives.get("previous") or [{}])[-1].get("plays") or [])
+        texts = [p.get("text", "") for p in plays]
+    elif sport == "soccer":
+        texts = [c.get("text", "") for c in (raw.get("commentary") or raw.get("keyEvents") or [])]
+    else:
+        plays = raw.get("plays") or []
+        if sport == "baseball":   # the result of each at-bat, not every pitch
+            plays = [p for p in plays if (p.get("type") or {}).get("type") == "play-result"] or plays
+        texts = [p.get("text") or "" for p in plays]
+    for t in reversed(texts):
+        t = " ".join((t or "").split())
+        if t and not _SKIP_PLAY.search(t) and t.upper() != "END GAME":
+            return t[:160]
+    return ""
+
+
+def _team_stats(team: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for st in team.get("statistics") or []:
+        if "stats" in st:                          # baseball: grouped
+            for x in st.get("stats") or []:
+                out[f"{st.get('name')}.{x.get('name')}"] = str(x.get("displayValue", ""))
+        else:
+            out[str(st.get("name"))] = str(st.get("displayValue", ""))
+    return out
+
+
+def normalize_summary(league: str, raw: dict[str, Any], game: dict[str, Any]) -> dict[str, Any]:
+    """Extras for game mode: {"last_play": str, "stats": [[label, away, home]], "winprob": home 0-1 | None}."""
+    sport = LEAGUES[league]["sport"]
+    by_side: dict[str, dict[str, str]] = {}
+    for t in (raw.get("boxscore") or {}).get("teams") or []:
+        tid = str((t.get("team") or {}).get("id", ""))
+        side = t.get("homeAway") or ("home" if tid == game["home"]["id"] else "away")
+        by_side[side] = _team_stats(t)
+    stats = []
+    if "away" in by_side and "home" in by_side:
+        for key, label in SUMMARY_STATS.get(sport, []):
+            a, h = by_side["away"].get(key), by_side["home"].get(key)
+            if a not in (None, "") and h not in (None, ""):
+                stats.append([label, a, h])
+    wp = raw.get("winprobability") or []
+    winprob = None
+    if wp and isinstance(wp[-1].get("homeWinPercentage"), (int, float)):
+        winprob = round(float(wp[-1]["homeWinPercentage"]), 3)
+    return {"last_play": _last_play(sport, raw), "stats": stats, "winprob": winprob}
+
+
 class ScoreCache:
     """Tiny TTL cache so N devices/users cost 1 ESPN request per league per TTL."""
 
@@ -202,6 +281,7 @@ class ScoreCache:
         self.live_ttl, self.idle_ttl, self.teams_ttl = live_ttl, idle_ttl, teams_ttl
         self._scores: dict[str, tuple[float, float, list]] = {}
         self._teams: dict[str, tuple[float, list]] = {}
+        self._summaries: dict[str, tuple[float, float, dict]] = {}
 
     def games(self, league: str, tz=None) -> list[dict[str, Any]]:
         now = time.time()
@@ -217,6 +297,25 @@ class ScoreCache:
         ttl = self.live_ttl if any(g["state"] == "in" for g in games) else self.idle_ttl
         self._scores[league] = (now, ttl, games)
         return games
+
+    def summary(self, league: str, game: dict[str, Any]) -> dict[str, Any]:
+        """Game mode extras, cached like scores (live games refresh every live_ttl)."""
+        key, now = f"{league}:{game['id']}", time.time()
+        hit = self._summaries.get(key)
+        if hit and now - hit[0] < hit[1]:
+            return hit[2]
+        try:
+            extras = normalize_summary(league, fetch_summary_raw(league, game["id"]), game)
+        except Exception:
+            if hit:
+                return hit[2]
+            raise
+        ttl = self.live_ttl if game["state"] == "in" else self.idle_ttl * 5
+        self._summaries[key] = (now, ttl, extras)
+        if len(self._summaries) > 200:             # forget old games
+            for k in sorted(self._summaries, key=lambda k: self._summaries[k][0])[:100]:
+                del self._summaries[k]
+        return extras
 
     def teams(self, league: str) -> list[dict[str, Any]]:
         now = time.time()

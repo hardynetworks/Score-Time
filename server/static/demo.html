@@ -102,7 +102,7 @@
       } else {
         $("pairBox").classList.add("hidden"); $("pick").classList.remove("hidden");
         const s = feed.settings || {};
-        preview.speed = s.speed || 1; preview.logos = s.logos !== false; preview.bright = Math.max(.35, (s.brightness || 70) / 100);
+        preview.speed = s.speed || 1; preview.logos = s.logos !== false; preview.show = gmShow(s); preview.bright = Math.max(.35, (s.brightness || 70) / 100);
         const games = feed.games || [];
         const [found, next] = detectAlerts(snap, games); snap = next; lastGames = games;
         if (s.alerts !== false) preview.alerts.push(...found.slice(0, 3));

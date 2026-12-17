@@ -274,7 +274,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "night"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
@@ -383,7 +383,7 @@ async function homeView() {
   const first = devs[0];
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
-    preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false;
+    preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false; preview.show = gmShow(first.settings);
     const load = async () => preview && preview.set(await api("GET", `/api/me/devices/${first.id}/preview`));
     load(); timers.push(setInterval(load, 15000));
   }
@@ -425,7 +425,7 @@ async function deviceView(id, tab) {
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
-  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false;
+  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings);
   const refreshPreview = async () => preview && preview.set(await api("GET", `/api/me/devices/${id}/preview`));
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
@@ -548,6 +548,14 @@ function settingsTab(el, dev) {
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
     <label class="row card" style="justify-content:space-between"><span>Team logos<div class="muted">Show each team's logo next to its name on the board.</div></span>
       <span class="switch"><input type="checkbox" id="logos" ${s.logos !== false ? "checked" : ""}><span></span></span></label>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div><strong>Game mode extras</strong><div class="muted">What the board shows under the score when you hold one game.</div></div>
+      ${[["gm_play", "Last play", "Scrolls the latest play, plus down and distance or the count."],
+         ["gm_stats", "Team stats", "Rotates side-by-side stats like total yards, rebounds or shots."],
+         ["gm_winprob", "Win probability", "A thin bar in team colors with ESPN's live win chance (NFL, NBA, MLB, college)."]].map(([k, l, d]) =>
+        `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
+          <span class="switch"><input type="checkbox" data-gm="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}
+    </div>
     <div class="card" style="display:flex;flex-direction:column;gap:14px">
       <div><strong>Night schedule</strong><div class="muted">Dim the board or turn the screen off overnight.</div></div>
       <div class="seg">${[["off", "Off"], ["dim", "Dim"], ["blank", "Screen off"]].map(([v, l]) => `<button data-nm="${v}" class="${(s.night?.mode || "off") === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -569,6 +577,7 @@ function settingsTab(el, dev) {
     el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  el.querySelectorAll("[data-gm]").forEach(i => i.onchange = async () => { await put({ [i.dataset.gm]: i.checked }); preview.show = gmShow(dev.settings); toast("Saved"); });
   document.getElementById("logos").onchange = async e => { await put({ logos: e.target.checked }); preview.logos = e.target.checked; if (preview.games) preview.set(preview.games); toast(e.target.checked ? "Team logos on" : "Team logos off"); };
   const night = { mode: "off", start: "23:00", end: "07:00", brightness: 15, ...(s.night || {}) };
   const saveNight = async () => { await put({ night }); toast("Night schedule saved"); };

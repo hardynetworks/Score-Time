@@ -151,11 +151,36 @@ def game_card(game: dict[str, Any], tz, logos=None) -> Image.Image:
 FOCUS_LOGO = 30
 
 
-def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192) -> Image.Image:
-    """Game mode: one game held still. Big logos at both ends, big scores, status
-    in the middle; a bar under the team you're following."""
+def _focus_show(game: dict[str, Any], show: dict | None) -> tuple[str, list, float | None]:
+    """What game mode extras to draw, after the board's on/off switches."""
+    show = show or {}
+    ex = game.get("extras") or {}
+    play = (ex.get("last_play") or "") if show.get("play", True) else ""
+    stats = (ex.get("stats") or []) if show.get("stats", True) else []
+    wp = ex.get("winprob") if show.get("winprob", True) else None
+    return play, stats, wp
+
+
+def _situation_lines(game: dict[str, Any]) -> tuple[str, str]:
+    sit = game.get("situation") or {}
+    if game["state"] != "in" or not sit:
+        return "", ""
+    if game["sport"] == "football":
+        return (sit.get("down") or "").upper(), (sit.get("spot") or "").upper()
+    if game["sport"] == "baseball":
+        outs = int(sit.get("outs") or 0)
+        return f"{sit.get('balls', 0)}-{sit.get('strikes', 0)}", f"{outs} OUT" + ("" if outs == 1 else "S")
+    return "", ""
+
+
+def focus_base(game: dict[str, Any], tz, logos=None, width: int = 192, show: dict | None = None) -> Image.Image:
+    """Game mode, the still part: big logos at both ends, big scores, status, a bar
+    under the team you're following. With extras on, the bottom row is left free
+    for focus_ticker() and a win-probability bar sits on the last row."""
     img = Image.new("RGB", (width, 32), BLACK)
     away, home = game["away"], game["home"]
+    play, stats, wp = _focus_show(game, show)
+    compact = bool(play or stats)
     show_scores = game["state"] != "pre"
     s_a, s_h = str(away.get("score") or ""), str(home.get("score") or "")
     leader = None
@@ -174,22 +199,83 @@ def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192) -> Imag
         if game.get("focus_team") and game["focus_team"] == team["id"]:
             _fill(img, x + 3, 31, L - 6, 1, led_safe(hex_rgb(team["color"]), 160))
     left, right = L + 4, width - L - 4            # inner area
-    draw_text(img, left, 1, away["abbr"][:4], WHITE)
-    draw_text(img, right - text_width(home["abbr"][:4]), 1, home["abbr"][:4], WHITE)
+    cx = width // 2
+    l1, l2, scol = _status_lines(game, tz)
+    draw_text(img, left, 0, away["abbr"][:4], WHITE)
+    draw_text(img, right - text_width(home["abbr"][:4]), 0, home["abbr"][:4], WHITE)
+    sy = 8 if compact else 12                      # score row
     if show_scores:
-        draw_text(img, left, 12, s_a, team_score_color(game, "away", leader), scale=2)
-        draw_text(img, right - text_width(s_h, 2), 12, s_h, team_score_color(game, "home", leader), scale=2)
+        draw_text(img, left, sy, s_a, team_score_color(game, "away", leader), scale=2)
+        draw_text(img, right - text_width(s_h, 2), sy, s_h, team_score_color(game, "home", leader), scale=2)
     sit = game.get("situation") or {}
     if game["sport"] == "football" and sit.get("possession") in (away["id"], home["id"]):
         ball = RED if sit.get("redzone") else (200, 120, 40)
         if sit["possession"] == away["id"]:
-            _fill(img, left + text_width(s_a, 2) + 2, 17, 2, 3, ball)
+            _fill(img, left + text_width(s_a, 2) + 2, sy + 5, 2, 3, ball)
         else:
-            _fill(img, right - text_width(s_h, 2) - 4, 17, 2, 3, ball)
-    l1, l2, scol = _status_lines(game, tz)
-    cx = width // 2
-    draw_text(img, cx - text_width(l1) // 2, 9, l1, scol)
-    draw_text(img, cx - text_width(l2) // 2, 19, l2, scol)
+            _fill(img, right - text_width(s_h, 2) - 4, sy + 5, 2, 3, ball)
+    if compact:
+        status = " ".join(x for x in (l1, l2) if x)
+        draw_text(img, cx - text_width(status) // 2, 0, status, scol)
+        s1, s2 = _situation_lines(game)
+        draw_text(img, cx - text_width(s1) // 2, 8, s1, UPCOMING)
+        draw_text(img, cx - text_width(s2) // 2, 15, s2, UPCOMING)
+    else:
+        draw_text(img, cx - text_width(l1) // 2, 9, l1, scol)
+        draw_text(img, cx - text_width(l2) // 2, 19, l2, scol)
+    if wp is not None:                             # win probability: away share | home share
+        bw = right - left
+        hw = max(0, min(bw, round(bw * float(wp))))
+        _fill(img, left, 31, bw - hw, 1, led_safe(hex_rgb(away["color"]), 160))
+        _fill(img, left + bw - hw, 31, hw, 1, led_safe(hex_rgb(home["color"]), 160))
+    return img
+
+
+TICKER_PX_PER_S = 40     # last-play scroll speed
+STAT_SECONDS = 3.0       # each team-stat row stays this long
+
+
+def _ticker_items(game: dict[str, Any], show: dict | None, inner_w: int) -> list[tuple[str, Any, float]]:
+    play, stats, _ = _focus_show(game, show)
+    items: list[tuple[str, Any, float]] = []
+    if play:
+        items.append(("play", play.upper(), (text_width(play.upper()) + inner_w) / TICKER_PX_PER_S))
+    for row in stats:
+        items.append(("stat", row, STAT_SECONDS))
+    return items
+
+
+def focus_ticker(game: dict[str, Any], t: float, show: dict | None = None, width: int = 192) -> Image.Image | None:
+    """Bottom row of game mode at time t: the last play scrolling by, then team
+    stats one row at a time (away value | label | home value). None if off."""
+    L = FOCUS_LOGO
+    inner_w = width - 2 * (L + 4)
+    items = _ticker_items(game, show, inner_w)
+    if not items:
+        return None
+    total = sum(d for *_, d in items)
+    pos = t % total
+    row = Image.new("RGB", (inner_w, FH), BLACK)
+    for kind, val, d in items:
+        if pos < d:
+            if kind == "play":
+                draw_text(row, inner_w - int(pos * TICKER_PX_PER_S), 0, val, WHITE)
+            else:
+                label, a, h = val
+                draw_text(row, 0, 0, str(a), WHITE)
+                draw_text(row, inner_w - text_width(str(h)), 0, str(h), WHITE)
+                draw_text(row, (inner_w - text_width(label)) // 2, 0, label, LIVE)
+            break
+        pos -= d
+    return row
+
+
+def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192, t: float = 0.0,
+                 show: dict | None = None) -> Image.Image:
+    img = focus_base(game, tz, logos, width, show)
+    row = focus_ticker(game, t, show, width)
+    if row is not None:
+        img.paste(row, (FOCUS_LOGO + 4, 23))
     return img
 
 
