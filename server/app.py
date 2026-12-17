@@ -42,6 +42,7 @@ import demo_data  # noqa: E402
 import espn       # noqa: E402
 import logos as logos_mod  # noqa: E402
 import markets as markets_mod  # noqa: E402
+import sleeper as sleeper_mod  # noqa: E402
 import weather    # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
@@ -220,6 +221,7 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     settings = {k: v for k, v in settings.items() if k != "messages"}
     out = {"paired": True, "games": games, "settings": settings, "messages": msgs,
            "players": player_cards(sel, settings), "ticker": ticker_for(settings, live),
+           "fantasy": fantasy_for(settings),
            "poll_seconds": 15 if live else 30}
     if any(not m["repeat"] for m in msgs):
         out["poll_seconds"] = 5          # a "show now" message should appear quickly
@@ -231,6 +233,25 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
 MAX_PLAYERS = 6
 MARKETS = markets_mod.Markets()
 MAX_TICKER = 12
+SLEEPER = sleeper_mod.Sleeper()
+
+
+def fantasy_for(settings: dict[str, Any]) -> dict[str, Any] | None:
+    """The board's Sleeper league: your matchup (or every matchup) this week, names cleaned for the LEDs."""
+    f = settings.get("fantasy") or {}
+    if not f.get("league_id") or f.get("enabled") is False or DEMO:
+        return None
+    try:
+        b = SLEEPER.board(f["league_id"], f.get("roster_id"), f.get("show", "mine"))
+    except Exception:
+        return None
+    if not b:
+        return None
+    for pair in b["pairs"]:
+        for t in pair:
+            t["name"] = clean_message(t["name"])[:16] or f"TEAM {t['roster_id']}"
+    b["league"] = clean_message(b["league"])[:24]
+    return b
 
 
 def ticker_for(settings: dict[str, Any], live: bool) -> list[dict[str, Any]]:
@@ -650,6 +671,16 @@ class TickerIn(BaseModel):
     when: str = Field(default="idle", pattern=r"^(idle|always)$")
 
 
+class FantasyIn(BaseModel):
+    league_id: str = Field(default="", max_length=24, pattern=r"^[0-9]*$")    # "" turns it off
+    league_name: str = Field(default="", max_length=80)
+    roster_id: int | None = Field(default=None, ge=1, le=64)
+    team_name: str = Field(default="", max_length=80)
+    username: str = Field(default="", max_length=40)
+    show: str = Field(default="mine", pattern=r"^(mine|all)$")
+    enabled: bool = True
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
@@ -665,6 +696,7 @@ class SettingsIn(BaseModel):
     idle_weather: bool | None = None   # between games: clock and weather
     weather: WeatherIn | None = None
     ticker: TickerIn | None = None
+    fantasy: FantasyIn | None = None
     night: NightIn | None = None
 
 
@@ -682,6 +714,8 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
             s["night"] = body.night.model_dump()
         if body.weather is not None:
             s["weather"] = body.weather.model_dump() if body.weather.lat is not None else {}
+        if body.fantasy is not None:
+            s["fantasy"] = body.fantasy.model_dump() if body.fantasy.league_id else {}
         if body.ticker is not None:
             t = body.ticker.model_dump()
             t["items"] = list({(i["kind"], i["id"]): i for i in t["items"]}.values())
@@ -804,6 +838,34 @@ def ticker_preview(device_id: str, uid: int = Depends(current_user)):
     with db() as c:
         row = _own_device(c, uid, device_id)
     return ticker_for(json.loads(row["settings"]), False)
+
+
+@app.get("/api/fantasy/sleeper/leagues")
+def sleeper_leagues(username: str, uid: int = Depends(current_user)):
+    """Sleeper username -> their NFL leagues (Sleeper's public API, no login needed)."""
+    try:
+        return SLEEPER.find_leagues(username.strip())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception:
+        raise HTTPException(502, "Couldn't reach Sleeper right now. Try again in a minute.")
+
+
+@app.get("/api/fantasy/sleeper/leagues/{league_id}/teams")
+def sleeper_teams(league_id: str, uid: int = Depends(current_user)):
+    if not sleeper_mod.ID_RE.match(league_id):
+        raise HTTPException(400, "bad league id")
+    try:
+        return SLEEPER.teams(league_id)
+    except Exception:
+        raise HTTPException(502, "Couldn't reach Sleeper right now. Try again in a minute.")
+
+
+@app.get("/api/me/devices/{device_id}/fantasy")
+def fantasy_preview(device_id: str, uid: int = Depends(current_user)):
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+    return fantasy_for(json.loads(row["settings"]))
 
 
 @app.get("/api/geocode")

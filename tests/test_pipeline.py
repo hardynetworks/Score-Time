@@ -539,3 +539,54 @@ def test_market_ticker(monkeypatch):
     assert len(r["settings"]["ticker"]["items"]) == 2 and r["settings"]["ticker"]["when"] == "always"
     assert c.put(url, json={"ticker": {"items": [{"kind": "bond", "id": "X"}]}}).status_code == 422
     assert c.put(url, json={"ticker": {"items": [{"kind": "stock", "id": "../etc"}]}}).status_code == 422
+
+
+def test_sleeper_fantasy(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    import sleeper
+    fx = _fixture("sleeper_league.json")
+    teams = sleeper.team_names(fx["rosters"], fx["users"])
+    assert teams[1] == {"roster_id": 2, "name": "Giant Dolphins", "owner": "2KSports", "record": "6-7"}
+    pairs = sleeper.pair_matchups(fx["matchups"], teams, 2)
+    assert len(pairs) == 6 and pairs[0][0]["me"] and pairs[0][0]["name"] == "Giant Dolphins"
+    assert all(len(p) == 2 for p in pairs)
+    # the board: live week from Sleeper's state while the league's season is on
+    s = sleeper.Sleeper()
+    def fake(url, timeout=10):
+        if url.endswith("/state/nfl"):
+            return {"season": "2026", "display_week": 15, "week": 15}
+        if url.endswith("/league/123"):
+            return {"name": "Hardy Family League \U0001F3C8", "season": "2026", "status": "in_season", "settings": {}}
+        if url.endswith("/rosters"):
+            return fx["rosters"]
+        if url.endswith("/users"):
+            return fx["users"]
+        if url.endswith("/matchups/15"):
+            return fx["matchups"]
+        raise AssertionError(url)
+    monkeypatch.setattr(sleeper, "_get_json", fake)
+    b = s.board("123", 2, "mine")
+    assert b["week"] == 15 and len(b["pairs"]) == 1
+    assert len(s.board("123", 2, "all")["pairs"]) == 6
+    assert s.board("../x", 2) is None
+    monkeypatch.setattr(server, "DEMO", False)
+    monkeypatch.setattr(server, "SLEEPER", s)
+    f = server.fantasy_for({"fantasy": {"league_id": "123", "roster_id": 3, "show": "mine"}})
+    assert f["league"] == "HARDY FAMILY LEAGUE" and f["pairs"][0][0]["name"] == "GORDON X GORDON"   # emoji dropped
+    img = render.fantasy_card(f)
+    assert img.height == 32 and img.width > 100
+    assert server.fantasy_for({"fantasy": {"league_id": "123", "enabled": False}}) is None
+    # settings round trip
+    monkeypatch.setattr(server, "DEMO", True)
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-fx"}).json()
+    code = c.get("/api/device/feed", headers={"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "fx@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/settings"
+    r = c.put(url, json={"fantasy": {"league_id": "123", "league_name": "Hardy", "roster_id": 2, "show": "all"}}).json()
+    assert r["settings"]["fantasy"]["roster_id"] == 2 and r["settings"]["fantasy"]["show"] == "all"
+    assert c.put(url, json={"fantasy": {"league_id": "12a"}}).status_code == 422
+    assert c.put(url, json={"fantasy": {"league_id": ""}}).json()["settings"]["fantasy"] == {}
+    assert c.get("/api/fantasy/sleeper/leagues", params={"username": "bad name!"}).status_code == 400

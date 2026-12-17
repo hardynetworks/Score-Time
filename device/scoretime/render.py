@@ -447,6 +447,34 @@ def ticker_card(quotes: list[dict[str, Any]]) -> Image.Image:
     return img
 
 
+FANTASY_GREEN = (40, 220, 90)
+
+
+def fantasy_card(f: dict[str, Any]) -> Image.Image:
+    """Sleeper league: 'WK 15 LEAGUE NAME' across the top, then each matchup as two rows,
+    yours first with your team in gold. Points turn green for whoever is ahead."""
+    title = f"FANTASY WK {f.get('week', '')}  {f.get('league', '')}".strip()
+    blocks = []
+    for pair in f.get("pairs") or []:
+        pts = [f"{t['points']:.2f}" for t in pair]
+        nw = max(text_width(t["name"]) for t in pair)
+        pw = max(text_width(p) for p in pts)
+        blocks.append((pair, pts, nw, pw))
+    width = max(text_width(title), sum(nw + pw + 6 for _, _, nw, pw in blocks) + 12 * max(0, len(blocks) - 1))
+    img = Image.new("RGB", (max(1, width), 32), BLACK)
+    draw_text(img, 0, 1, title, UPCOMING)
+    x = 0
+    for pair, pts, nw, pw in blocks:
+        a, b = (float(t["points"]) for t in pair)
+        for i, (t, p, y) in enumerate(zip(pair, pts, (12, 23))):
+            mine_pts, other = (a, b) if i == 0 else (b, a)
+            draw_text(img, x, y, t["name"], LIVE if t.get("me") else WHITE)
+            col = FANTASY_GREEN if mine_pts > other else (RED if mine_pts < other else DIM)
+            draw_text(img, x + nw + 6 + pw - text_width(p), y, p, col)
+        x += nw + pw + 6 + 12
+    return img
+
+
 def message_card(msg: dict[str, Any]) -> Image.Image:
     """A saved custom message, as a big colored card in the scroll."""
     color = led_safe(hex_rgb(msg.get("color") or "FFFFFF"), 120)
@@ -481,7 +509,8 @@ def announce_frame(msg: dict[str, Any], t: float, width: int = 192) -> Image.Ima
 
 def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None,
                 idle: dict[str, Any] | None = None, messages: list[dict[str, Any]] | None = None,
-                players: list[dict[str, Any]] | None = None, ticker: list[dict[str, Any]] | None = None) -> Image.Image:
+                players: list[dict[str, Any]] | None = None, ticker: list[dict[str, Any]] | None = None,
+                fantasy: dict[str, Any] | None = None) -> Image.Image:
     """Concatenate cards (with league headers) into one wide image. Saved custom
     messages go first; `idle` adds the between-games cards (next games,
     standings, clock + weather) at the end."""
@@ -493,6 +522,8 @@ def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], 
             last_league = g["league"]
         parts.append(game_card(g, tz, logos))
     parts += [player_card(p, logos) for p in players or []]
+    if fantasy and fantasy.get("pairs"):
+        parts.append(fantasy_card(fantasy))
     if ticker:
         parts.append(ticker_card(ticker))
     parts += idle_cards(idle, tz, logos)
