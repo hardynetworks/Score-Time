@@ -250,5 +250,9 @@ def select_games(all_games: dict[str, list[dict]], selection: dict[str, Any]) ->
             if show and selection.get("hide_final") and g["state"] == "post" and g["id"] not in pinned:
                 show = False
             if show:
-                out.append(g)
+                # Which teams' scores should trigger an on-board alert: your teams,
+                # and both teams of a pinned game ("all games" mode alone would be too noisy).
+                alert = {g["home"]["id"], g["away"]["id"]} if g["id"] in pinned else \
+                    {t for t in (g["home"]["id"], g["away"]["id"]) if cfg.get("mode") == "teams" and t in teams}
+                out.append({**g, "alert_teams": sorted(alert)})
     return out

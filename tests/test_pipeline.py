@@ -119,3 +119,47 @@ def test_setup_portal_pages():
     page = sp.portal_form([{"ssid": "Home <5G>", "signal": 70, "secure": True}], "bad")
     assert "Home &lt;5G&gt;" in page and 'role="alert"' in page
     assert "QR code" in sp.portal_connecting("Home")
+
+
+def test_score_alert_detection():
+    from scoretime import alerts
+    sel = {"leagues": {"nfl": {"mode": "teams", "teams": ["12"]}}, "pinned": []}
+    g0 = espn.select_games({"nfl": _games("nfl")}, sel)
+    assert g0[0]["alert_teams"] == ["12"]
+    found, snap = alerts.detect({}, g0)
+    assert found == []                                   # first poll is just a baseline
+    g1 = [dict(g, home=dict(g["home"], score=str(int(g["home"]["score"]) + 7)),
+               away=dict(g["away"], score=str(int(g["away"]["score"]) + 3))) for g in g0]
+    found, _ = alerts.detect(snap, g1)
+    assert [(a["team"]["abbr"], a["label"]) for a in found] == [("KC", "TOUCHDOWN")]   # BUF isn't followed
+    assert alerts.label_for("baseball", 2) == "2 RUNS SCORE" and alerts.label_for("basketball", 3) is None
+    tz = datetime.now().astimezone().tzinfo
+    for t in (0.1, 0.4, 3, 8):
+        assert render.alert_frame(found[0], t, tz).size == (192, 32)
+
+
+def test_night_schedule():
+    from scoretime.app import effective_brightness, night_mode
+    s = {"brightness": 70, "night": {"mode": "dim", "start": "22:30", "end": "06:00", "brightness": 12}}
+    assert effective_brightness(s, datetime(2026, 1, 1, 23, 0)) == 12
+    assert effective_brightness(s, datetime(2026, 1, 1, 5, 59)) == 12
+    assert effective_brightness(s, datetime(2026, 1, 1, 12, 0)) == 70
+    assert night_mode({"night": {"mode": "blank", "start": "01:00", "end": "05:00"}}, datetime(2026, 1, 1, 2, 0)) == "blank"
+    assert night_mode({"night": {"mode": "off"}}, datetime(2026, 1, 1, 2, 0)) is None
+
+
+def test_settings_alerts_and_night_validation():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-n"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "night@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/settings"
+    assert c.put(url, json={"night": {"mode": "dim", "start": "25:00"}}).status_code == 422
+    r = c.put(url, json={"alerts": False, "night": {"mode": "blank", "start": "23:30", "end": "06:15"}}).json()
+    assert r["settings"]["alerts"] is False and r["settings"]["night"]["mode"] == "blank"
+    s = c.get("/api/device/feed", headers=h).json()["settings"]
+    assert s["night"]["end"] == "06:15"

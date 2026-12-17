@@ -50,18 +50,71 @@ function buildStrip(games) {
   return b;
 }
 const SCALE = 4;
+// ---- score alerts (same rules as device/scoretime/alerts.py) ----
+const ALERT_SECONDS = 14;
+function alertLabel(sport, d) {
+  if (d <= 0) return null;
+  if (sport === "football") return d >= 6 ? "TOUCHDOWN" : ({ 3: "FIELD GOAL", 2: "SAFETY" })[d] || null;
+  if (sport === "hockey" || sport === "soccer") return "GOAL";
+  if (sport === "baseball") return d === 1 ? "RUN SCORES" : `${d} RUNS SCORE`;
+  return null;
+}
+function detectAlerts(prev, games) {
+  const found = [], snap = {};
+  for (const g of games) {
+    const a = parseInt(g.away.score), h = parseInt(g.home.score); snap[g.id] = [a, h];
+    const was = prev[g.id]; if (!was || g.state === "pre") continue;
+    [["away", a, was[0]], ["home", h, was[1]]].forEach(([side, now, before]) => {
+      const t = g[side]; if (isNaN(now) || isNaN(before) || !(g.alert_teams || []).includes(t.id)) return;
+      const label = alertLabel(g.sport, now - before); if (label) found.push({ game: g, side, team: t, label });
+    });
+  }
+  return [found, snap];
+}
+function textOn(c) { return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) > 150 ? [0, 0, 0] : C.W; }
+function alertBuf(al, t) {
+  const b = makeBuf(192), col = ledSafe(hexRgb(al.team.color), 120), fg = textOn(col), label = al.label;
+  if (t < 1.8) { const on = Math.floor(t / 0.3) % 2 === 0; if (on) fill(b, 0, 0, 192, 32, col);
+    text(b, (192 - tw(label, 2)) / 2 | 0, 9, label, on ? fg : col, 2); return b; }
+  if (t < 6) {
+    const bw = 46, ab = al.team.abbr.slice(0, 4); fill(b, 0, 0, bw, 32, col);
+    let sc = tw(ab, 2) <= bw - 4 ? 2 : 1; text(b, (bw - tw(ab, sc)) / 2 | 0, (32 - 7 * sc) / 2 | 0, ab, fg, sc);
+    const x = bw + 6; sc = tw(label, 2) <= 192 - x - 2 ? 2 : 1; text(b, x, sc === 2 ? 3 : 6, label, C.W, sc);
+    const g = al.game; text(b, x, 22, `${g.away.abbr} ${g.away.score}  ${g.home.abbr} ${g.home.score}`, C.LIVE); return b;
+  }
+  const card = gameCard(al.game), out = makeBuf(192), x0 = Math.max(0, (192 - card.w) / 2 | 0);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < Math.min(card.w, 192); x++) { const o = (y * card.w + x) * 3, q = (y * 192 + x0 + x) * 3;
+    out.px[q] = card.px[o]; out.px[q + 1] = card.px[o + 1]; out.px[q + 2] = card.px[o + 2]; }
+  return out;
+}
+// ---- night schedule (same rules as device/scoretime/app.py night_mode) ----
+function nightMode(settings) {
+  const n = (settings || {}).night || {}; if (n.mode !== "dim" && n.mode !== "blank") return null;
+  let hm; try { hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: settings.timezone || undefined }).format(new Date()); }
+  catch (e) { hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()); }
+  const m = v => { const [h, mm] = (v || "0:0").split(":"); return (+h % 24) * 60 + +mm; };
+  const cur = m(hm), st = m(n.start || "23:00"), en = m(n.end || "07:00");
+  return (st < en ? cur >= st && cur < en : cur >= st || cur < en) ? n.mode : null;
+}
+
 class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
-    this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
+    this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
   set(games) { this.setStrip(buildStrip(games)); }
   setStrip(buf) { this.strip = buf; if (buf.w <= 192) this.off = 0; else this.off %= buf.w; }
   stop() { cancelAnimationFrame(this.raf); }
   tick(ts) {
     this.raf = requestAnimationFrame(this.tick);
     if (ts - this.last < 25) return; this.last = ts;
-    const { ctx } = this, s = this.strip, k = this.bright;
+    const { ctx } = this, k = this.bright;
+    let s = this.strip;
+    if (this.blank) { s = makeBuf(192); this.alerts = []; }
+    else if (this.alerts.length) {
+      const al = this.alerts[0]; al.t0 ||= ts; const t = (ts - al.t0) / 1000;
+      if (t < ALERT_SECONDS) s = alertBuf(al, t); else this.alerts.shift();
+    }
     ctx.fillStyle = "#080808"; ctx.fillRect(0, 0, 192 * SCALE, 32 * SCALE);
-    const scroll = s.w > 192, base = scroll ? this.off : -Math.floor((192 - s.w) / 2);
+    const scroll = s === this.strip && s.w > 192, base = scroll ? this.off : -Math.floor((192 - s.w) / 2);
     for (let y = 0; y < 32; y++) for (let x = 0; x < 192; x++) {
       let sx = x + base; if (scroll) sx %= s.w; let r = 0, g = 0, bl = 0;
       if (sx >= 0 && sx < s.w) { const o = (y * s.w + sx) * 3; r = s.px[o]; g = s.px[o + 1]; bl = s.px[o + 2]; }

@@ -436,11 +436,23 @@ def set_selection(device_id: str, body: SelectionIn, uid: int = Depends(current_
     return sel
 
 
+HHMM = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+
+
+class NightIn(BaseModel):
+    mode: str = Field(default="off", pattern=r"^(off|dim|blank)$")   # blank = screen off
+    start: str = Field(default="23:00", pattern=HHMM)
+    end: str = Field(default="07:00", pattern=HHMM)
+    brightness: int = Field(default=15, ge=1, le=100)
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
     speed: int | None = Field(default=None, ge=1, le=4)
     timezone: str | None = Field(default=None, max_length=64)
+    alerts: bool | None = None
+    night: NightIn | None = None
 
 
 @app.put("/api/me/devices/{device_id}/settings")
@@ -448,10 +460,12 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone"):
+        for k in ("brightness", "speed", "timezone", "alerts"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
+        if body.night is not None:
+            s["night"] = body.night.model_dump()
         c.execute("UPDATE devices SET settings=?, name=COALESCE(?, name) WHERE id=?",
                   (json.dumps(s), body.name, device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()

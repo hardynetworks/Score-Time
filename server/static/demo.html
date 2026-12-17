@@ -40,6 +40,7 @@
   <span><span class="dot" id="dot"></span><span id="status">Connecting…</span></span>
   <span id="count"></span>
   <a class="btn hidden" id="pick" href="/" target="_blank" rel="noopener">Pick games</a>
+  <button id="test" type="button">Test alert</button>
   <button id="full" type="button">Full screen</button>
   <button id="reset" type="button">Reset board</button>
 </div>
@@ -52,7 +53,7 @@
   const KEY = "st_virtual_board";
   const $ = id => document.getElementById(id);
   const preview = new LedPreview($("led"));
-  let creds = null, lastOk = 0, timer = null;
+  let creds = null, lastOk = 0, timer = null, snap = {}, lastGames = [];
   try { creds = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
 
   preview.setStrip(messageBuf("SCORE TIME", null));
@@ -103,6 +104,11 @@
         const s = feed.settings || {};
         preview.speed = s.speed || 1; preview.bright = Math.max(.35, (s.brightness || 70) / 100);
         const games = feed.games || [];
+        const [found, next] = detectAlerts(snap, games); snap = next; lastGames = games;
+        if (s.alerts !== false) preview.alerts.push(...found.slice(0, 3));
+        const night = nightMode(s);
+        preview.blank = night === "blank";
+        if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
         if (games.length) preview.set(games); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
         const live = games.filter(g => g.state === "in").length;
         $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
@@ -120,6 +126,12 @@
       $("status").textContent = `Live data, updated ${Math.round((Date.now() - lastOk) / 1000)}s ago`;
   }, 1000);
 
+  $("test").onclick = () => {
+    const g = lastGames.find(x => x.state !== "pre") || lastGames[0];
+    if (!g) { status(true, "Pick some games first, then test an alert"); return; }
+    const label = { football: "TOUCHDOWN", baseball: "RUN SCORES", basketball: "BUCKET" }[g.sport] || "GOAL";
+    preview.alerts.push({ game: g, side: "home", team: g.home, label });
+  };
   $("full").onclick = () => { try { $("led").parentElement.requestFullscreen(); } catch (e) {} };
   const rs = $("reset");
   rs.onclick = () => {

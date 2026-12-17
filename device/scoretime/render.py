@@ -243,3 +243,34 @@ def pair_screen(link_url: str, code: str, width: int = 192) -> Image.Image:
     host = urllib.parse.urlparse(link_url).netloc.upper()
     draw_text(img, x, 24, host[: max(0, (width - x) // 6)], DIM)
     return img
+
+
+def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.Image:
+    """Score alert animation, t = seconds since it started (see alerts.ALERT_SECONDS)."""
+    team, game, label = alert["team"], alert["game"], alert["label"]
+    color = led_safe(hex_rgb(team["color"]), 120)
+    fg = text_on(color)
+    img = Image.new("RGB", (width, 32), BLACK)
+    if t < 1.8:                                   # 1) flash the team color
+        on = int(t / 0.3) % 2 == 0
+        if on:
+            _fill(img, 0, 0, width, 32, color)
+        lw = text_width(label, 2)
+        draw_text(img, (width - lw) // 2, 9, label, fg if on else color, scale=2)
+        return img
+    if t < 6.0:                                   # 2) banner: team block + label + new score
+        bw = 46
+        _fill(img, 0, 0, bw, 32, color)
+        abbr = team["abbr"][:4]
+        sc = 2 if text_width(abbr, 2) <= bw - 4 else 1
+        draw_text(img, (bw - text_width(abbr, sc)) // 2, (32 - 7 * sc) // 2, abbr, fg, scale=sc)
+        x = bw + 6
+        sc = 2 if text_width(label, 2) <= width - x - 2 else 1
+        draw_text(img, x, 3 if sc == 2 else 6, label, WHITE, scale=sc)
+        a, h = game["away"], game["home"]
+        line = f"{a['abbr']} {a.get('score', '')}  {h['abbr']} {h.get('score', '')}"
+        draw_text(img, x, 22, line, LIVE)
+        return img
+    card = game_card(game, tz)                    # 3) hold the game on screen
+    img.paste(card, (max(0, (width - card.width) // 2), 0))
+    return img
