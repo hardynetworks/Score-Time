@@ -19,6 +19,19 @@ Why bind to the NetBird IP: Docker's published ports skip `ufw`/iptables INPUT r
 
 If the container fails to start after a reboot with "cannot assign requested address", Docker started before NetBird brought up its interface. Run `docker compose up -d` again. To make it permanent, add a systemd drop-in for docker with `After=netbird.service`.
 
+### If this VPS is your NetBird server
+
+When the NetBird management/proxy containers run on this same VPS, the VPS usually isn't a NetBird **peer**, so it has no `wt0` interface and no NetBird IP. NetBird's reverse proxy reaches services through peers, and NetBird's troubleshooting page says a non-peer target, or an app listening only on 127.0.0.1, returns 502. Make the server a peer of its own network:
+
+```bash
+curl -fsSL https://pkgs.netbird.io/install.sh | sh
+netbird up --management-url https://<your NetBird domain> --setup-key <setup key from the dashboard>
+ip -4 addr show wt0                       # now has a 100.x address
+sudo bash /opt/scoretime-server/deploy/install-server.sh --reconfigure   # pick that address
+```
+
+Then use **Target type: Peer**, select this VPS, and enter your Score Time port.
+
 ## 2. Add the service in NetBird
 
 Dashboard > **Networking > Reverse Proxy > Services > Add Service**

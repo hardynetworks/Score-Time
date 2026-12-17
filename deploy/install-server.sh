@@ -67,6 +67,13 @@ if [ ! -f .env ] || [ "$RECONF" = 1 ]; then
   done
   if [ -n "$NB_IP" ]; then
     echo "Found this server's NetBird IP: $NB_IP (recommended, so only the NetBird proxy can reach the app)."
+  elif docker ps --format '{{.Image}}' 2>/dev/null | grep -q '^netbirdio/'; then
+    warn "This server runs NetBird itself (management/proxy containers) but isn't a NetBird peer yet."
+    echo "   NetBird's reverse proxy reaches services through peers, so make this server a peer first:"
+    echo "     curl -fsSL https://pkgs.netbird.io/install.sh | sh"
+    echo "     netbird up --management-url https://<your NetBird domain> --setup-key <setup key>"
+    echo "   then rerun this installer with --reconfigure; it will offer the new wt0 address."
+    echo "   (Press Enter below to finish now with 127.0.0.1.)"
   else
     warn "No NetBird interface found. 127.0.0.1 only works with a proxy running on this same server."
   fi
