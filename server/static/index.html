@@ -60,6 +60,10 @@
     font-size: 11px; font-weight: 700; color: var(--muted); border: 1px solid var(--line); }
   .pin.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
   .pin.auto { border-style: dashed; color: var(--accent); }
+  .gmrow { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  .gmb { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; }
+  .gmb.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .focusbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; border-color: var(--accent); }
   .seg { display: flex; background: var(--panel2); border-radius: 10px; padding: 3px; gap: 3px; }
   .seg button { flex: 1; padding: 7px 4px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
   .seg button.on { background: var(--text); color: #000; }
@@ -232,6 +236,8 @@ function selectGames(sel) {
   const lgs = new Set(Object.keys(sel.leagues || {}).filter(k => (sel.leagues[k].mode || "off") !== "off"));
   (sel.pinned_leagues || []).forEach(p => lgs.add(p.split(":")[0]));
   const pinned = new Set(sel.pinned || []);
+  if (sel.focus) { const g = (demoGames(sel.focus.league) || []).find(x => x.id === sel.focus.game_id);
+    if (g) return [{ ...g, alert_teams: [sel.focus.team_id], focus_team: sel.focus.team_id }]; }
   for (const l of DEMO_LEAGUES) {
     if (!lgs.has(l.key)) continue;
     const cfg = (sel.leagues || {})[l.key] || { mode: "off" };
@@ -442,8 +448,13 @@ async function gamesTab(el, dev, saveSel) {
   let active = Object.keys(sel.leagues || {}).find(k => sel.leagues[k].mode !== "off") || "nfl";
   const draw = async () => {
     el.innerHTML = `<div class="chips">${LEAGUES.map(l => `<button class="chip ${l.key === active ? "on" : ""}" data-l="${l.key}">${esc(l.label)}</button>`).join("")}</div>
+      ${sel.focus ? `<div class="card focusbar"><span><b>Game mode is on</b><div class="muted">${esc(sel.focus.label || "One game")}. The board holds this game and flashes when your team scores.</div></span>
+        <button class="gmb" id="gmstop">Stop</button></div>` : ""}
       <div class="card" style="padding:0;margin-top:12px" id="glist"><div class="empty">Loading…</div></div>
-      <p class="muted">Tap <b>SHOW</b> to pin a game to the board. Games from your teams appear automatically (dashed).</p>`;
+      <p class="muted">Tap <b>SHOW</b> to pin a game to the board. Games from your teams appear automatically (dashed).
+        <b>Game mode</b> holds one game on the board and flashes it when the team you pick scores.</p>`;
+    const stop = document.getElementById("gmstop");
+    if (stop) stop.onclick = async () => { delete sel.focus; await saveSel(); toast("Game mode off"); draw(); };
     el.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { active = b.dataset.l; draw(); });
     let games = [];
     try { games = await api("GET", `/api/leagues/${active}/games`); } catch (e) { document.getElementById("glist").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
@@ -458,8 +469,17 @@ async function gamesTab(el, dev, saveSel) {
         <span class="nm">${esc(t.short || t.name)}</span><span class="sc">${g.state === "pre" ? "" : esc(t.score)}</span></div>`;
       return `<div class="game"><div>${line(g.away, "away")}${line(g.home, "home")}
           <div class="gmeta">${st}${g.broadcast ? `<span>· ${esc(g.broadcast)}</span>` : ""}${g.detail && g.state === "in" ? `<span>· ${esc(g.detail)}</span>` : ""}</div></div>
-          <button class="pin ${r === "pinned" ? "on" : r === "auto" ? "auto" : ""}" data-g="${esc(g.id)}">${r ? "ON" : "SHOW"}</button></div>`;
+          <button class="pin ${r === "pinned" ? "on" : r === "auto" ? "auto" : ""}" data-g="${esc(g.id)}">${r ? "ON" : "SHOW"}</button>
+          <div class="gmrow">${g.state === "post" ? "" : [g.away, g.home].map(t => {
+            const on = sel.focus && sel.focus.game_id === g.id && sel.focus.team_id === t.id;
+            return `<button class="gmb ${on ? "on" : ""}" data-fg="${esc(g.id)}" data-ft="${esc(t.id)}" data-fl="${esc(g.away.abbr + " at " + g.home.abbr + ", following " + t.abbr)}">${on ? "Game mode: " : "Game mode for "}${esc(t.abbr)}</button>`; }).join("")}</div></div>`;
     }).join("");
+    list.querySelectorAll("[data-fg]").forEach(b => b.onclick = async () => {
+      const f = sel.focus;
+      if (f && f.game_id === b.dataset.fg && f.team_id === b.dataset.ft) { delete sel.focus; toast("Game mode off"); }
+      else { sel.focus = { league: active, game_id: b.dataset.fg, team_id: b.dataset.ft, label: b.dataset.fl }; toast("Game mode on"); }
+      await saveSel(); draw();
+    });
     list.querySelectorAll("[data-g]").forEach(b => b.onclick = async () => {
       const gid = b.dataset.g, key = `${active}:${gid}`, i = sel.pinned.indexOf(gid);
       if (i >= 0) { sel.pinned.splice(i, 1); sel.pinned_leagues = sel.pinned_leagues.filter(k => k !== key); toast("Removed from board"); }

@@ -236,6 +236,14 @@ def select_games(all_games: dict[str, list[dict]], selection: dict[str, Any]) ->
       "hide_final": false
     }
     """
+    focus = selection.get("focus") or {}
+    if focus.get("game_id"):
+        # Game mode: one game held on the board; only the chosen team's scores flash.
+        for g in all_games.get(focus.get("league", ""), []):
+            if g["id"] == focus["game_id"]:
+                team = str(focus.get("team_id") or "")
+                return [{**g, "alert_teams": [team] if team else [], "focus_team": team}]
+        # game no longer on ESPN's scoreboard (e.g. the next day): back to normal
     pinned = set(selection.get("pinned", []))
     out = []
     for league, games in all_games.items():

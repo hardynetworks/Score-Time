@@ -148,6 +148,51 @@ def game_card(game: dict[str, Any], tz, logos=None) -> Image.Image:
     return img
 
 
+FOCUS_LOGO = 30
+
+
+def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192) -> Image.Image:
+    """Game mode: one game held still. Big logos at both ends, big scores, status
+    in the middle; a bar under the team you're following."""
+    img = Image.new("RGB", (width, 32), BLACK)
+    away, home = game["away"], game["home"]
+    show_scores = game["state"] != "pre"
+    s_a, s_h = str(away.get("score") or ""), str(home.get("score") or "")
+    leader = None
+    if show_scores and s_a.isdigit() and s_h.isdigit() and s_a != s_h:
+        leader = "away" if int(s_a) > int(s_h) else "home"
+    L = FOCUS_LOGO
+    for side, team, x in (("away", away, 1), ("home", home, width - L - 1)):
+        logo = logos(team.get("logo") or "", L) if logos else None
+        color = led_safe(hex_rgb(team["color"]))
+        if logo is not None:
+            img.paste(logo, (x, 0))
+        else:
+            _fill(img, x, 0, L, L, color)
+            ab = team["abbr"][:4]
+            draw_text(img, x + (L - text_width(ab)) // 2, (L - FH) // 2, ab, text_on(color))
+        if game.get("focus_team") and game["focus_team"] == team["id"]:
+            _fill(img, x + 3, 31, L - 6, 1, led_safe(hex_rgb(team["color"]), 160))
+    left, right = L + 4, width - L - 4            # inner area
+    draw_text(img, left, 1, away["abbr"][:4], WHITE)
+    draw_text(img, right - text_width(home["abbr"][:4]), 1, home["abbr"][:4], WHITE)
+    if show_scores:
+        draw_text(img, left, 12, s_a, team_score_color(game, "away", leader), scale=2)
+        draw_text(img, right - text_width(s_h, 2), 12, s_h, team_score_color(game, "home", leader), scale=2)
+    sit = game.get("situation") or {}
+    if game["sport"] == "football" and sit.get("possession") in (away["id"], home["id"]):
+        ball = RED if sit.get("redzone") else (200, 120, 40)
+        if sit["possession"] == away["id"]:
+            _fill(img, left + text_width(s_a, 2) + 2, 17, 2, 3, ball)
+        else:
+            _fill(img, right - text_width(s_h, 2) - 4, 17, 2, 3, ball)
+    l1, l2, scol = _status_lines(game, tz)
+    cx = width // 2
+    draw_text(img, cx - text_width(l1) // 2, 9, l1, scol)
+    draw_text(img, cx - text_width(l2) // 2, 19, l2, scol)
+    return img
+
+
 def team_score_color(game, side, leader):
     if game["state"] == "post":
         return WHITE if leader in (None, side) else DIM

@@ -215,3 +215,46 @@ def test_logo_endpoint_and_setting(monkeypatch):
     c.post("/api/auth/signup", json={"email": "logo@example.com", "password": "goteam1234"})
     d = c.post("/api/me/devices/claim", json={"code": code}).json()
     assert c.put(f"/api/me/devices/{d['id']}/settings", json={"logos": False}).json()["settings"]["logos"] is False
+
+
+def test_game_mode_focus():
+    tz = datetime.now().astimezone().tzinfo
+    games = _games("nfl")
+    g = games[0]
+    sel = {"leagues": {"nba": {"mode": "all"}},
+           "focus": {"league": "nfl", "game_id": g["id"], "team_id": g["home"]["id"]}}
+    out = espn.select_games({"nfl": games, "nba": _games("nba")}, sel)
+    assert len(out) == 1 and out[0]["id"] == g["id"]
+    assert out[0]["alert_teams"] == [g["home"]["id"]] and out[0]["focus_team"] == g["home"]["id"]
+    img = render.focus_screen(out[0], tz)
+    assert img.size == (192, 32)
+    # a game that's gone from the scoreboard falls back to the normal selection
+    sel["focus"]["game_id"] = "gone"
+    assert {x["league"] for x in espn.select_games({"nfl": games, "nba": _games("nba")}, sel)} == {"nba"}
+    # only the followed team's score flashes
+    from scoretime import alerts
+    _, snap = alerts.detect({}, out)
+    bumped = {**out[0], "state": "in", "away": {**out[0]["away"], "score": str(int(out[0]["away"]["score"] or 0) + 7)},
+              "home": {**out[0]["home"], "score": str(int(out[0]["home"]["score"] or 0) + 7)}}
+    prev = {out[0]["id"]: (int(out[0]["away"]["score"] or 0), int(out[0]["home"]["score"] or 0))}
+    found, _ = alerts.detect(prev, [bumped])
+    assert [a["team"]["id"] for a in found] == [g["home"]["id"]]
+
+
+def test_game_mode_api():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-f"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "focus@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    g = server.league_games("nba")[0]
+    r = c.put(f"/api/me/devices/{d['id']}/selection",
+              json={"focus": {"league": "nba", "game_id": g["id"], "team_id": g["away"]["id"], "label": "x"}})
+    assert r.status_code == 200 and r.json()["focus"]["game_id"] == g["id"]
+    feed = c.get("/api/device/feed", headers=h).json()
+    assert [x["id"] for x in feed["games"]] == [g["id"]] and feed["games"][0]["focus_team"] == g["away"]["id"]
+    bad = c.put(f"/api/me/devices/{d['id']}/selection", json={"focus": {"league": "nba", "game_id": "../x"}})
+    assert bad.status_code == 422

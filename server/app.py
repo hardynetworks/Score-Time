@@ -115,6 +115,8 @@ def games_for_selection(sel: dict[str, Any]) -> list[dict[str, Any]]:
     pinned = set(sel.get("pinned", []))
     # a pinned game can be from a league that is otherwise "off"
     leagues |= {p.split(":")[0] for p in sel.get("pinned_leagues", [])}
+    if (sel.get("focus") or {}).get("league"):
+        leagues.add(sel["focus"]["league"])
     all_games: dict[str, list] = {}
     for lg in leagues:
         if lg not in espn.LEAGUES:
@@ -435,11 +437,19 @@ def link(body: LinkIn, request: Request, uid: int = Depends(current_user)):
     return _device_out(row)
 
 
+class FocusIn(BaseModel):
+    league: str = Field(max_length=10)
+    game_id: str = Field(max_length=20, pattern=r"^[0-9A-Za-z_-]+$")
+    team_id: str = Field(default="", max_length=20)
+    label: str = Field(default="", max_length=60)
+
+
 class SelectionIn(BaseModel):
     leagues: dict[str, dict[str, Any]] = {}
     pinned: list[str] = []
     pinned_leagues: list[str] = []     # "nfl:401671801" so the server knows where to look
     hide_final: bool = False
+    focus: FocusIn | None = None       # game mode: hold one game on the board
 
 
 @app.put("/api/me/devices/{device_id}/selection")
@@ -449,6 +459,8 @@ def set_selection(device_id: str, body: SelectionIn, uid: int = Depends(current_
              for k, v in body.leagues.items() if k in espn.LEAGUES}
     sel = {"leagues": clean, "pinned": body.pinned[:50], "pinned_leagues": body.pinned_leagues[:50],
            "hide_final": body.hide_final}
+    if body.focus and body.focus.league in espn.LEAGUES:
+        sel["focus"] = body.focus.model_dump()
     with db() as c:
         _own_device(c, uid, device_id)
         c.execute("UPDATE devices SET selection=? WHERE id=?", (json.dumps(sel), device_id))
