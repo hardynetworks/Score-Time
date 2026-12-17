@@ -425,6 +425,28 @@ def player_card(p: dict[str, Any], logos=None) -> Image.Image:
     return img
 
 
+UP_GREEN = (40, 220, 90)
+
+
+def ticker_card(quotes: list[dict[str, Any]]) -> Image.Image:
+    """Market ticker: each symbol with its price and today's change, green up / red down."""
+    blocks = []
+    for q in quotes:
+        pct = float(q.get("change_pct") or 0)
+        chg = ("\u25b2" if pct >= 0 else "\u25bc") + f"{abs(pct):.2f}%"
+        blocks.append((q, chg, max(text_width(q.get("label", "")), text_width(q.get("price_text", "")), text_width(chg))))
+    width = sum(w for *_, w in blocks) + 10 * max(0, len(blocks) - 1)
+    img = Image.new("RGB", (max(1, width), 32), BLACK)
+    x = 0
+    for q, chg, w in blocks:
+        up = float(q.get("change_pct") or 0) >= 0
+        draw_text(img, x, 2, q.get("label", ""), UPCOMING)
+        draw_text(img, x, 12, q.get("price_text", ""), WHITE)
+        draw_text(img, x, 22, chg, UP_GREEN if up else RED)
+        x += w + 10
+    return img
+
+
 def message_card(msg: dict[str, Any]) -> Image.Image:
     """A saved custom message, as a big colored card in the scroll."""
     color = led_safe(hex_rgb(msg.get("color") or "FFFFFF"), 120)
@@ -459,7 +481,7 @@ def announce_frame(msg: dict[str, Any], t: float, width: int = 192) -> Image.Ima
 
 def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None,
                 idle: dict[str, Any] | None = None, messages: list[dict[str, Any]] | None = None,
-                players: list[dict[str, Any]] | None = None) -> Image.Image:
+                players: list[dict[str, Any]] | None = None, ticker: list[dict[str, Any]] | None = None) -> Image.Image:
     """Concatenate cards (with league headers) into one wide image. Saved custom
     messages go first; `idle` adds the between-games cards (next games,
     standings, clock + weather) at the end."""
@@ -471,6 +493,8 @@ def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], 
             last_league = g["league"]
         parts.append(game_card(g, tz, logos))
     parts += [player_card(p, logos) for p in players or []]
+    if ticker:
+        parts.append(ticker_card(ticker))
     parts += idle_cards(idle, tz, logos)
     if not parts:
         return Image.new("RGB", (1, 32), BLACK)

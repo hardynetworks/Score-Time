@@ -273,7 +273,7 @@ async function demoApi(method, path, body) {
       settings: { brightness: 70, speed: 1, timezone: body.timezone } };
     demoState.devices.push(d); return d;
   }
-  if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/players$/.test(path)) return [];
+  if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/(players|ticker)$/.test(path) || path.startsWith("/api/markets/")) return [];
   if ((m = path.match(/^\/api\/me\/devices\/(\w+)\/messages(?:\/(\w+))?$/))) {   // custom messages (kept in this browser only)
     const d = demoState.devices.find(x => x.id === m[1]); if (!d) throw new Error("display not found");
     const ms = (d.settings.messages || []).filter(x => x.repeat);
@@ -289,7 +289,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "night"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
@@ -440,10 +440,11 @@ async function deviceView(id, tab) {
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
-  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings);
+  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.tickerAlways = dev.settings.ticker?.when === "always";
   BOARD_TZ = dev.settings.timezone || undefined;
-  const refreshPreview = async () => { const [g, i, pl] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id), api("GET", `/api/me/devices/${id}/players`).catch(() => [])]);
-    preview && preview.set(g, i, dev.settings.messages || [], pl); };
+  const refreshPreview = async () => { const [g, i, pl, tk] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id),
+      api("GET", `/api/me/devices/${id}/players`).catch(() => []), api("GET", `/api/me/devices/${id}/ticker`).catch(() => [])]);
+    preview && preview.set(g, i, dev.settings.messages || [], pl, tk); };
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
   const el = document.getElementById("tab");
@@ -693,6 +694,16 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
         <div class="seg" style="width:140px">${["F", "C"].map(u => `<button data-wu="${u}" class="${(s.weather?.units || "F") === u ? "on" : ""}">°${u}</button>`).join("")}</div></div>
       <div class="muted" style="font-size:12px">Weather from Open-Meteo.com</div>
     </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px" id="tkCard">
+      <div><strong>Market ticker</strong><div class="muted">Stock, index and crypto prices with today's change.</div></div>
+      <div id="tkList"></div>
+      <div class="row"><input type="search" id="tkq" placeholder="Search: Apple, S&P 500, Bitcoin…" style="flex:1">
+        <button class="gmb" id="tkgo" type="button">Find</button></div>
+      <div id="tkres" style="display:flex;flex-direction:column;gap:6px"></div>
+      <div class="row" style="justify-content:space-between"><span class="muted">Show it</span>
+        <div class="seg" style="width:250px">${[["idle", "Between games"], ["always", "Always"]].map(([v, l]) => `<button data-tkw="${v}" class="${(s.ticker?.when || "idle") === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
+      <div class="muted" style="font-size:12px">Crypto prices by CoinGecko. Stock quotes from Yahoo Finance and may be delayed.</div>
+    </div>
     <div class="card" style="display:flex;flex-direction:column;gap:14px">
       <div><strong>Night schedule</strong><div class="muted">Dim the board or turn the screen off overnight.</div></div>
       <div class="seg">${[["off", "Off"], ["dim", "Dim"], ["blank", "Screen off"]].map(([v, l]) => `<button data-nm="${v}" class="${(s.night?.mode || "off") === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -715,6 +726,33 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
   el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });
+  const tk = () => ({ items: [...(dev.settings.ticker?.items || [])], when: dev.settings.ticker?.when || "idle" });
+  const saveTk = async t => { await put({ ticker: t }); preview.tickerAlways = t.when === "always"; drawTk(); refreshPreview(); };
+  const drawTk = () => {
+    const items = dev.settings.ticker?.items || [], box = document.getElementById("tkList");
+    box.innerHTML = items.map((it, i) => `<div class="row" style="justify-content:space-between;padding:6px 0;border-top:1px solid var(--line)">
+        <span><b>${esc(it.symbol || it.id)}</b> <span class="muted">${esc(it.name || "")}</span></span><button class="gmb" data-tkrm="${i}">Remove</button></div>`).join("")
+      || `<div class="muted">Nothing on the ticker yet.</div>`;
+    box.querySelectorAll("[data-tkrm]").forEach(b => b.onclick = async () => { const t = tk(); t.items.splice(+b.dataset.tkrm, 1); await saveTk(t); });
+  };
+  const findTk = async () => {
+    const q = document.getElementById("tkq").value.trim(), out = document.getElementById("tkres");
+    if (!q) { out.innerHTML = ""; return; }
+    out.innerHTML = `<span class="muted">Searching…</span>`;
+    let res; try { res = await api("GET", `/api/markets/search?q=${encodeURIComponent(q)}`); } catch (e) { out.innerHTML = `<span class="muted">${esc(e.message)}</span>`; return; }
+    out.innerHTML = res.length ? res.map((r, i) => `<button class="team" data-tka="${i}"><span style="flex:1;text-align:left"><b>${esc(r.symbol)}</b> ${esc(r.name)}</span><span class="muted">${esc(r.detail)}</span></button>`).join("")
+      : `<span class="muted">No matches. Try a company name or ticker symbol.</span>`;
+    out.querySelectorAll("[data-tka]").forEach(b => b.onclick = async () => {
+      const r = res[+b.dataset.tka], t = tk();
+      if (t.items.length >= 12) return toast("The ticker holds 12. Remove one first.");
+      if (!t.items.some(x => x.kind === r.kind && x.id === r.id)) t.items.push({ kind: r.kind, id: r.id, symbol: r.symbol, name: r.name });
+      out.innerHTML = ""; document.getElementById("tkq").value = ""; await saveTk(t); toast(`${r.symbol} added`);
+    });
+  };
+  document.getElementById("tkgo").onclick = findTk;
+  document.getElementById("tkq").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); findTk(); } };
+  el.querySelectorAll("[data-tkw]").forEach(b => b.onclick = async () => { el.querySelectorAll("[data-tkw]").forEach(x => x.classList.toggle("on", x === b)); const t = tk(); t.when = b.dataset.tkw; await saveTk(t); });
+  drawTk();
   const findPlace = async () => {
     const q = document.getElementById("wq").value.trim(), out = document.getElementById("wres");
     if (!q) { await put({ weather: { place: "", lat: null, lon: null } }); out.innerHTML = ""; toast("Weather location cleared"); refreshPreview(); return; }

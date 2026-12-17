@@ -496,3 +496,46 @@ def test_player_cards_feed(monkeypatch):
     assert c.put(f"/api/me/devices/{d['id']}/selection", json={"players": [{"league": "nfl", "team_id": "../x", "id": "1"}]}).status_code == 422
     feed = c.get("/api/device/feed", headers=h).json()
     assert len(feed["players"]) == server.MAX_PLAYERS
+
+
+def test_market_ticker(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    import markets
+    chart = {"chart": {"result": [{"meta": {"symbol": "^GSPC", "regularMarketPrice": 6974.08},
+                                   "indicators": {"quote": [{"close": [6984.58, 6893.46, 6974.08]}]}}]}}
+    q = markets.parse_chart(chart)
+    assert q["label"] == "S&P 500" and q["change_pct"] == 1.17          # from the previous daily close
+    assert markets.fmt_price(44895.2) == "$44,895" and markets.fmt_price(0.04561) == "$0.0456"
+    m = markets.Markets()
+    calls = []
+    def fake(url, timeout=10):
+        calls.append(url)
+        if "simple/price" in url:
+            return {"bitcoin": {"usd": 44895, "usd_24h_change": -2.5}}
+        return {"chart": {"result": [{"meta": {"symbol": "AAPL", "regularMarketPrice": 326.57, "regularMarketChangePercent": 0.42}}]}}
+    monkeypatch.setattr(markets, "_get_json", fake)
+    items = [{"kind": "crypto", "id": "bitcoin", "symbol": "BTC"}, {"kind": "stock", "id": "AAPL"}]
+    out = m.quotes(items)
+    assert [(x["label"], x["price_text"], x["change_pct"]) for x in out] == [("BTC", "$44,895", -2.5), ("AAPL", "$326.57", 0.42)]
+    m.quotes(items)
+    assert len(calls) == 2                       # cached: one call per source per TTL
+    img = render.ticker_card(out)
+    assert img.height == 32 and img.getpixel((0, 0)) == (0, 0, 0)
+    # settings + feed rules
+    monkeypatch.setattr(server, "DEMO", False)
+    monkeypatch.setattr(server, "MARKETS", m)
+    s = {"ticker": {"items": items, "when": "idle"}}
+    assert len(server.ticker_for(s, live=False)) == 2 and server.ticker_for(s, live=True) == []
+    assert len(server.ticker_for({"ticker": {"items": items, "when": "always"}}, live=True)) == 2
+    monkeypatch.setattr(server, "DEMO", True)
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-tk"}).json()
+    code = c.get("/api/device/feed", headers={"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "tk@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/settings"
+    r = c.put(url, json={"ticker": {"items": items + items, "when": "always"}}).json()
+    assert len(r["settings"]["ticker"]["items"]) == 2 and r["settings"]["ticker"]["when"] == "always"
+    assert c.put(url, json={"ticker": {"items": [{"kind": "bond", "id": "X"}]}}).status_code == 422
+    assert c.put(url, json={"ticker": {"items": [{"kind": "stock", "id": "../etc"}]}}).status_code == 422
