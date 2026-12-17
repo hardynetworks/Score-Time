@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d0f12">
 <title>Score Time</title>
+<meta name="claude:search" content="Phone web app for a DIY LED sports scoreboard. Pick leagues, favorite teams and individual live games to show on a 192x32 LED display, with a live scrolling LED preview. Dark mobile UI with pairing-code setup and brightness and scroll-speed settings.">
 <style>
   :root {
     --bg: #0d0f12; --panel: #161a20; --panel2: #1d222a; --line: #2a313b;
@@ -532,8 +533,9 @@ function settingsTab(el, dev) {
   el.querySelectorAll("[data-sp]").forEach(b => b.onclick = async () => { await put({ speed: +b.dataset.sp }); preview.speed = +b.dataset.sp;
     el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
-  document.getElementById("unpair").onclick = async () => {
-    if (!confirm("Remove this display? It will show a new pairing code.")) return;
+  const un = document.getElementById("unpair");
+  un.onclick = async () => {
+    if (!un.dataset.armed) { un.dataset.armed = 1; un.textContent = "Tap again to remove (it will show a new code)"; return; }
     await api("DELETE", `/api/me/devices/${id}`); toast("Display removed"); go("");
   };
 }
