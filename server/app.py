@@ -574,6 +574,26 @@ def auth_pages():
     return FileResponse(HERE / "static" / "index.html")
 
 
+@app.get("/api/qr")
+def qr(d: str):
+    """QR modules for the virtual board's pair screen (same encoding as the Pi:
+    upper-case link, alphanumeric mode, low error correction, no border)."""
+    if not d or len(d) > 100:
+        raise HTTPException(400, "bad QR request")
+    import qrcode
+    q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0, box_size=1)
+    q.add_data(d)
+    q.make(fit=True)
+    m = q.get_matrix()
+    return {"m": ["".join("1" if x else "0" for x in row) for row in m]}
+
+
+@app.get("/setup-demo")
+def setup_demo():
+    """Walk-through of setting up a new board: setup Wi-Fi, the phone's setup page, then a real QR to link."""
+    return FileResponse(HERE / "static" / "setup.html")
+
+
 @app.get("/demo")
 def demo():
     """Virtual LED board in the browser: acts exactly like a Pi (pair code, feed polling)."""

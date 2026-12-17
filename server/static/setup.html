@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d0f12">
+<title>Score Time: set up a new board (simulation)</title>
+<style>
+  :root { --bg: #0d0f12; --panel: #161a20; --panel2: #1d222a; --line: #2a313b; --text: #eef1f5; --muted: #8b95a3; --accent: #b8f23a; --ink: #14200a; --err: #ff8a8a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 24px 16px 40px; }
+  main { max-width: 1100px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  h1 { font-size: 21px; margin: 0; font-weight: 650; }
+  h2 { font-size: 17px; margin: 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .case { background: #111; padding: 12px; border-radius: 10px; box-shadow: 0 0 0 1px #2a2a2a, 0 18px 50px rgba(0,0,0,.6); }
+  .case canvas { width: 100%; display: block; background: #080808; border-radius: 3px; }
+  .cols { display: grid; grid-template-columns: 340px 1fr; gap: 26px; align-items: start; }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } .phone { margin: 0 auto; } }
+  .phone { width: 320px; height: 600px; border-radius: 40px; background: #000; padding: 14px; box-shadow: 0 0 0 2px #333, 0 20px 50px rgba(0,0,0,.5); }
+  .screen { width: 100%; height: 100%; border-radius: 28px; background: var(--bg); overflow: auto; position: relative; }
+  .sbar { display: flex; justify-content: space-between; padding: 10px 20px 4px; font-size: 12px; color: var(--muted); }
+  .pv { padding: 8px 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .net { display: flex; justify-content: space-between; align-items: center; padding: 12px 4px; border-bottom: 1px solid var(--line); cursor: pointer; background: none; border-left: 0; border-right: 0; border-top: 0; color: var(--text); font: inherit; width: 100%; text-align: left; }
+  .net:last-child { border-bottom: 0; }
+  .net:hover { background: var(--panel2); }
+  label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 14px; }
+  select, input { font: inherit; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 11px; }
+  button.go, a.go { font: inherit; font-weight: 650; background: var(--accent); color: var(--ink); border: 0; border-radius: 12px; padding: 12px; width: 100%; cursor: pointer; text-align: center; text-decoration: none; display: block; }
+  button.sec { font: inherit; font-weight: 600; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  .err { color: var(--err); font-size: 14px; margin: 0; }
+  .steps { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .steps li { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; opacity: .55; }
+  .steps li.now { opacity: 1; border-color: var(--accent); }
+  .steps li.done { opacity: .85; }
+  .steps li.done h2::after { content: "  ✓"; color: var(--accent); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .big { font-size: 40px; text-align: center; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1>Set up a new board (simulation)</h1>
+    <div class="muted">This page acts like a brand-new Score Time board and your phone, step by step. The last step is real:
+      the board shows a real QR code you can scan with your phone to link it to your account.</div>
+  </div>
+  <div class="case"><canvas id="led" aria-label="Simulated 192 by 32 LED scoreboard"></canvas></div>
+  <div class="cols">
+    <div class="phone" aria-label="Simulated phone"><div class="screen"><div class="sbar"><span>9:41</span><span id="sig">Wi-Fi: HardyHome</span></div>
+      <div class="pv" id="pv"></div></div></div>
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <ol class="steps" id="steps">
+        <li data-s="power"><h2>1. Plug in the board</h2><div class="muted">With no Wi-Fi saved, the board starts its own setup network and shows the name and password on the LEDs. The password only ever appears on the board itself.</div></li>
+        <li data-s="hotspot"><h2>2. Join the setup Wi-Fi</h2><div class="muted">On your phone, open Wi-Fi settings and join the network the board shows, using the password on the board.</div></li>
+        <li data-s="portal"><h2>3. Pick your home Wi-Fi</h2><div class="muted">A setup page opens by itself (like hotel Wi-Fi). Choose your home network and type its password. The board connects, and the setup network goes away.</div></li>
+        <li data-s="qr"><h2>4. Scan the QR code</h2><div class="muted">Once online, the board shows a QR code. Scan it with your phone's camera, then sign in or create an account. The board links itself and starts showing scores.</div></li>
+      </ol>
+      <div class="row"><button class="sec" id="restart" type="button">Start over</button>
+        <span class="muted">Tip: on the setup page, type a Wi-Fi password that starts with <b>wrong</b> to see what a typo looks like.</span></div>
+    </div>
+  </div>
+</main>
+
+<script src="/static/led.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const preview = new LedPreview($("led"));
+  fetch("/api/leagues").then(r => r.json()).then(ls => ls.forEach(l => LEAGUE_COLORS[l.key] = l.color)).catch(() => {});
+
+  // Same identity scheme as device/scoretime/setup_portal.py: ScoreTime-NNNN + 8-digit password.
+  const rnd = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+  let ssid, psk, home, step, timers = [], creds = null, wrongOnce = false, qr = {};
+  const later = (ms, f) => timers.push(setTimeout(f, ms));
+  const board = (a, b, col) => preview.setStrip(messageBuf(a, b, col));
+  function hotspotScreen() { twoLine(`JOIN WIFI: ${ssid}`, `PASSWORD: ${psk}`); }
+  function twoLine(l1, l2, col) {          // same as render.message_screen(line1, line2)
+    $("led").setAttribute("aria-label", `LED board: ${l1}. ${l2}`);
+    const b = makeBuf(192);
+    text(b, Math.max(0, (192 - tw(l1)) >> 1), 6, l1.toUpperCase(), col || C.UP);
+    text(b, Math.max(0, (192 - tw(l2)) >> 1), 19, l2.toUpperCase(), C.W);
+    preview.setStrip(b);
+  }
+  function setStep(s) {
+    step = s; const order = ["power", "hotspot", "portal", "qr", "done"];
+    document.querySelectorAll("#steps li").forEach(li => {
+      const i = order.indexOf(li.dataset.s), n = order.indexOf(s);
+      li.className = i === n ? "now" : i < n ? "done" : "";
+    });
+  }
+  const phone = html => { $("pv").innerHTML = html; };
+
+  function start() {
+    timers.forEach(clearTimeout); timers = []; creds = null; wrongOnce = false; qr = {};
+    ssid = "ScoreTime-" + String(rnd(10000)).padStart(4, "0");
+    psk = Array.from({ length: 8 }, () => "23456789"[rnd(8)]).join("");
+    home = "HardyHome";
+    $("sig").textContent = "Wi-Fi: " + home;
+    setStep("power"); preview.setStrip(makeBuf(192));
+    phone(`<div class="card"><strong>Your new board is in the box.</strong><div class="muted" style="margin-top:6px">Plug it in to start.</div></div>
+      <button class="go" id="pw">Plug in the board</button>`);
+    $("pw").onclick = () => {
+      board("SCORE TIME", null);
+      phone(`<div class="card muted">The board is starting up…</div>`);
+      later(1500, () => { setStep("hotspot"); hotspotScreen(); wifiList(); });
+    };
+  }
+
+  function wifiList(note) {
+    $("sig").textContent = "Wi-Fi: " + home;
+    phone(`<h2>Wi-Fi</h2>${note ? `<p class="err">${esc(note)}</p>` : ""}
+      <div class="card" style="padding:4px 12px">
+        ${[home, ssid, "Neighbor-5G"].map(n => `<button class="net" data-n="${esc(n)}"><span>${esc(n)}</span><span class="muted">🔒</span></button>`).join("")}
+      </div><div class="muted">Join the network that's on the board.</div>`);
+    document.querySelectorAll("[data-n]").forEach(b => b.onclick = () => {
+      if (b.dataset.n !== ssid) { wifiList(`That isn't the board. Join ${ssid}, the name shown on the LEDs.`); return; }
+      phone(`<h2>Enter password for “${esc(ssid)}”</h2>
+        <label>Password<input id="hp" inputmode="numeric" autocomplete="off" placeholder="It's on the board"></label>
+        <p class="err hidden" id="hpe">Incorrect password. Check the board and try again.</p>
+        <button class="go" id="hj">Join</button>`);
+      $("hp").focus();
+      const join = () => {
+        if ($("hp").value.trim() !== psk) { $("hpe").classList.remove("hidden"); return; }
+        $("sig").textContent = "Wi-Fi: " + ssid;
+        setStep("portal"); portal(wrongOnce ? `Couldn't join ${home}. Check the Wi-Fi password and try again.` : "");
+      };
+      $("hj").onclick = join; $("hp").onkeydown = e => { if (e.key === "Enter") join(); };
+    });
+  }
+
+  function portal(error) {           // same page as setup_portal.portal_form()
+    phone(`<div class="muted" style="font-size:12px">Sign in to “${esc(ssid)}”</div>
+      <h2>Set up your Score Time board</h2>
+      <div class="muted">Step 1 of 2: connect the board to your home Wi-Fi.</div>
+      ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
+      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+        <label>Wi-Fi network<select id="ps"><option>${esc(home)}</option><option>Neighbor-5G</option><option value="">Other (type it below)…</option></select></label>
+        <label>Wi-Fi password<input id="pp" type="password" autocomplete="off"></label>
+        <button class="go" id="pc">Connect</button>
+      </div>
+      <div class="muted">Step 2: when the board is online it shows a QR code. Scan it with your camera to sign in and pick your teams.</div>`);
+    $("pc").onclick = () => {
+      const net = $("ps").value || home, bad = $("pp").value.toLowerCase().startsWith("wrong") || !$("pp").value;
+      phone(`<h2>Connecting to ${esc(net)}…</h2><div class="card">This setup network will disappear and your phone will go back to your normal Wi-Fi.
+        <br><br><strong>Next:</strong> in about a minute the board shows a <strong>QR code</strong>. Point your camera at it to sign in (or create an account) and link the board.</div>
+        <div class="muted">If the board shows the setup network again, the Wi-Fi password was wrong. Join it again and retry.</div>`);
+      twoLine("CONNECTING TO WIFI...", net);
+      later(3500, () => {
+        $("sig").textContent = "Wi-Fi: " + home;
+        if (bad) {
+          wrongOnce = true; setStep("hotspot");
+          const flip = () => { if (step !== "hotspot") return; const t = Date.now() / 1000 % 8;
+            if (t < 3) twoLine("COULDN'T JOIN YOUR WIFI", "JOIN SETUP WIFI AND TRY AGAIN", C.RED); else twoLine(`JOIN WIFI: ${ssid}`, `PASSWORD: ${psk}`);
+            later(500, flip); };
+          flip(); wifiList("The board couldn't join your Wi-Fi. Join its setup network again.");
+          return;
+        }
+        board("SCORE TIME", null); twoLine("SCORE TIME", "LOADING SCORES...");
+        later(1500, online);
+      });
+    };
+  }
+
+  // ---- step 4 is real: register a virtual board and show its real QR ----
+  const ALPHA = "ACDEFHJKLMNPQRTUVWXY34679";
+  const newToken = () => [...crypto.getRandomValues(new Uint8Array(12))].map(x => ALPHA[x % ALPHA.length]).join("");
+  async function sha256hex(t) { const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+    return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join(""); }
+  async function j(path, opts = {}) {
+    const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
+    if (!r.ok) throw new Error(r.status); return r.json();
+  }
+
+  async function online() {
+    setStep("qr");
+    try {
+      const token = newToken();
+      const r = await j("/api/device/register", { method: "POST", body: JSON.stringify({
+        hardware_id: "setup-sim-" + Math.random().toString(16).slice(2, 10), model: "setup simulation", claim_hash: await sha256hex(token) }) });
+      creds = { ...r, token };
+      poll();
+    } catch (e) { twoLine("CAN'T REACH SERVER", "RETRYING...", C.RED); later(5000, online); }
+  }
+
+  async function poll() {
+    if (!creds || step === "power") return;
+    let feed;
+    try { feed = await j("/api/device/feed", { headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } }); }
+    catch (e) { later(5000, poll); return; }
+    if (!feed.paired) {
+      const link = (feed.link_base || location.origin + "/L/") + creds.token;
+      if (qr.link !== link) {
+        try { qr = { link, rows: await qrRows(link.toUpperCase()) }; } catch (e) { qr = {}; }
+        preview.setStrip(qr.rows ? pairBuf(qr.rows, feed.pair_code, link) : messageBuf("ENTER THIS CODE IN THE APP", feed.pair_code));
+        phone(`<div class="big">📷</div><h2>Scan the QR code on the board</h2>
+          <div class="card">This part is real. Point <strong>your actual phone's</strong> camera at the QR code on the board above.
+            It opens Score Time, where you sign in or create an account, and the board links itself.</div>
+          <div class="muted">Or type code <strong style="color:var(--text)">${esc(feed.pair_code)}</strong> under Add a display in the app.</div>
+          <a class="go" href="/L/${esc(creds.token)}" target="_blank" rel="noopener">Open the link on this computer instead</a>`);
+      }
+      later(3000, poll); return;
+    }
+    setStep("done");
+    twoLine("BOARD LINKED!", "PICK YOUR TEAMS IN THE APP", C.UP);
+    phone(`<div class="big">✅</div><h2>Your board is linked</h2>
+      <div class="card">Setup is done. The board now follows the games and teams you pick in the app.</div>
+      <a class="go" href="/" target="_blank" rel="noopener">Open the app</a>
+      <div class="muted">This practice board now shows in your app as "My Score Time". Remove it under its Settings when you're done.</div>`);
+    later(4000, async () => {
+      try {
+        const f = await j("/api/device/feed", { headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } });
+        if (f.games && f.games.length) preview.set(f.games); else twoLine("NO GAMES SELECTED", "OPEN THE APP TO PICK SOME");
+      } catch (e) {}
+    });
+  }
+
+  $("restart").onclick = start;
+  start();
+}
+</script>
+</body>
+</html>

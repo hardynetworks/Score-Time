@@ -30,8 +30,9 @@
 <div class="case"><canvas id="led" aria-label="Simulated 192 by 32 LED scoreboard"></canvas></div>
 
 <div class="pair hidden" id="pairBox">
-  This virtual board isn't linked to an account yet.
-  <div style="margin:12px 0"><a class="btn primary" id="linkBtn" href="/" target="_blank" rel="noopener">Link to my account</a></div>
+  This virtual board isn't linked to an account yet. <strong>Scan the QR code on the board</strong> with your phone's camera, just like a real board.
+  <div style="margin:12px 0"><a class="btn primary" id="linkBtn" href="/" target="_blank" rel="noopener">Link to my account</a>
+    <a class="btn" href="/setup-demo">Walk through a new board's setup</a></div>
   Or in the app on another device, tap <strong>Add a display</strong> and enter
   <b id="code">------</b>
 </div>
@@ -53,7 +54,7 @@
   const KEY = "st_virtual_board";
   const $ = id => document.getElementById(id);
   const preview = new LedPreview($("led"));
-  let creds = null, lastOk = 0, timer = null, snap = {}, lastGames = [];
+  let creds = null, lastOk = 0, timer = null, snap = {}, lastGames = [], qr = {};
   try { creds = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
 
   preview.setStrip(messageBuf("SCORE TIME", null));
@@ -97,7 +98,10 @@
             headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } });
         }
         $("linkBtn").href = "/L/" + creds.token;
-        preview.setStrip(messageBuf("ENTER THIS CODE IN THE APP", feed.pair_code));
+        // Same screen a Pi shows: a scannable QR to the link page, plus the typed code.
+        const link = (feed.link_base || location.origin + "/L/") + creds.token;
+        if (qr.link !== link) { try { qr = { link, rows: await qrRows(link.toUpperCase()) }; } catch (e) { qr = {}; } }
+        preview.setStrip(qr.rows ? pairBuf(qr.rows, feed.pair_code, link) : messageBuf("ENTER THIS CODE IN THE APP", feed.pair_code));
         status(true, "Waiting to be paired"); $("count").textContent = "";
       } else {
         $("pairBox").classList.add("hidden"); $("pick").classList.remove("hidden");
