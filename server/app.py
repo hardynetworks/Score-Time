@@ -161,7 +161,7 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     games = games_for_selection(sel)
     live = any(g["state"] == "in" for g in games)
     return {"paired": True, "games": games, "settings": json.loads(dev["settings"]),
-            "poll_seconds": 15 if live else 60}
+            "poll_seconds": 15 if live else 30}
 
 
 # --------------------------------------------------------------------------- #
@@ -319,3 +319,9 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 @app.get("/")
 def index():
     return FileResponse(HERE / "static" / "index.html")
+
+
+@app.get("/demo")
+def demo():
+    """Virtual LED board in the browser: acts exactly like a Pi (pair code, feed polling)."""
+    return FileResponse(HERE / "static" / "demo.html")
