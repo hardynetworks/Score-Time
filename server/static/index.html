@@ -71,6 +71,7 @@
     border: 1px solid transparent; text-align: left; font-size: 13px; font-weight: 600; }
   .team.on { border-color: var(--accent); background: #222b14; }
   .team .sw { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+  .tl { width: 20px; height: 20px; object-fit: contain; flex: none; }
   input[type=text], input[type=search], input[type=email], input[type=password], input[type=time], select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
     color: var(--text); border-radius: 10px; padding: 11px 12px; font: inherit; }
   input.code { font: 700 28px/1 ui-monospace, Menlo, monospace; letter-spacing: 10px; text-align: center; text-transform: uppercase; }
@@ -154,6 +155,11 @@ async function boot() {
 
 // ---------------------------------------------------------- demo api ---
 const T0 = Date.now();
+// Team logo from ESPN's CDN, or the team color if there's no logo (demo data).
+function swatch(t) {
+  return /^https:\/\/a\.espncdn\.com\//.test(t.logo || "") ? `<img class="tl" src="${esc(t.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+    : `<span class="sw" style="background:#${esc(t.color)}"></span>`;
+}
 function T(id, abbr, name, color) { return { id, abbr, name, short: name.split(" ").slice(-1)[0], color, alt_color: "ffffff" }; }
 const DT = {
   KC: T("12","KC","Kansas City Chiefs","e31837"), BUF: T("2","BUF","Buffalo Bills","00338d"),
@@ -262,7 +268,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "night"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
@@ -371,7 +377,7 @@ async function homeView() {
   const first = devs[0];
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
-    preview.bright = Math.max(.35, first.settings.brightness / 100);
+    preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false;
     const load = async () => preview && preview.set(await api("GET", `/api/me/devices/${first.id}/preview`));
     load(); timers.push(setInterval(load, 15000));
   }
@@ -413,7 +419,7 @@ async function deviceView(id, tab) {
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
-  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100);
+  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false;
   const refreshPreview = async () => preview && preview.set(await api("GET", `/api/me/devices/${id}/preview`));
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
@@ -448,7 +454,7 @@ async function gamesTab(el, dev, saveSel) {
       const st = g.state === "in" ? `<span class="live">${esc(g.status.filter(Boolean).join(" "))}</span>`
                : g.state === "post" ? `<span>${esc(g.status.filter(Boolean).join(" ").replace("FINAL", "Final"))}</span>`
                : `<span>${new Date(g.start).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}</span>`;
-      const line = (t, side) => `<div class="teamline ${lead && lead !== side ? "lose" : ""}"><span class="sw" style="background:#${esc(t.color)}"></span>
+      const line = (t, side) => `<div class="teamline ${lead && lead !== side ? "lose" : ""}">${swatch(t)}
         <span class="nm">${esc(t.short || t.name)}</span><span class="sc">${g.state === "pre" ? "" : esc(t.score)}</span></div>`;
       return `<div class="game"><div>${line(g.away, "away")}${line(g.home, "home")}
           <div class="gmeta">${st}${g.broadcast ? `<span>· ${esc(g.broadcast)}</span>` : ""}${g.detail && g.state === "in" ? `<span>· ${esc(g.detail)}</span>` : ""}</div></div>
@@ -494,7 +500,7 @@ async function leaguesTab(el, dev, saveSel) {
           const f = q.value.toLowerCase(), chosen = new Set(c.teams || []);
           const list = teams.filter(t => !f || t.name.toLowerCase().includes(f) || t.abbr.toLowerCase().includes(f))
             .sort((a, b) => chosen.has(b.id) - chosen.has(a.id)).slice(0, f ? 60 : 24);
-          grid.innerHTML = list.map(t => `<button class="team ${chosen.has(t.id) ? "on" : ""}" data-t="${esc(t.id)}"><span class="sw" style="background:#${esc(t.color)}"></span>${esc(t.name)}</button>`).join("")
+          grid.innerHTML = list.map(t => `<button class="team ${chosen.has(t.id) ? "on" : ""}" data-t="${esc(t.id)}">${swatch(t)}${esc(t.name)}</button>`).join("")
             + (!f && teams.length > 24 ? `<div class="muted" style="grid-column:1/-1">Search to see all ${teams.length} teams.</div>` : "");
           grid.querySelectorAll("[data-t]").forEach(b => b.onclick = async () => {
             const s = new Set(c.teams || []); s.has(b.dataset.t) ? s.delete(b.dataset.t) : s.add(b.dataset.t);
@@ -520,6 +526,8 @@ function settingsTab(el, dev) {
     </div>
     <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when your teams or pinned games score.</div></span>
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
+    <label class="row card" style="justify-content:space-between"><span>Team logos<div class="muted">Show each team's logo next to its name on the board.</div></span>
+      <span class="switch"><input type="checkbox" id="logos" ${s.logos !== false ? "checked" : ""}><span></span></span></label>
     <div class="card" style="display:flex;flex-direction:column;gap:14px">
       <div><strong>Night schedule</strong><div class="muted">Dim the board or turn the screen off overnight.</div></div>
       <div class="seg">${[["off", "Off"], ["dim", "Dim"], ["blank", "Screen off"]].map(([v, l]) => `<button data-nm="${v}" class="${(s.night?.mode || "off") === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -541,6 +549,7 @@ function settingsTab(el, dev) {
     el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  document.getElementById("logos").onchange = async e => { await put({ logos: e.target.checked }); preview.logos = e.target.checked; if (preview.games) preview.set(preview.games); toast(e.target.checked ? "Team logos on" : "Team logos off"); };
   const night = { mode: "off", start: "23:00", end: "07:00", brightness: 15, ...(s.night || {}) };
   const saveNight = async () => { await put({ night }); toast("Night schedule saved"); };
   const nbw = document.getElementById("nbWrap"); nbw.classList.toggle("hidden", night.mode !== "dim");

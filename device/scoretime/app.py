@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 import demo_data  # from shared/
 import espn       # from shared/
+import logos as logos_mod  # from shared/
 from PIL import Image
 
 from . import alerts as alerts_mod
@@ -297,6 +298,7 @@ def effective_brightness(settings: dict, now: datetime) -> int:
 def build_frame_source(state: State, cfg, width: int):
     scroller = Scroller(width)
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
+    logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
 
     def tz():
         name = state.settings.get("timezone") or cfg.get("timezone")
@@ -341,7 +343,9 @@ def build_frame_source(state: State, cfg, width: int):
             scroller.set_strip(render.clock_screen(tz(), width=width), ("clock", minute))
             return scroller.frame(step)
         # rebuild when data changes, and once a minute so pre-game times stay right
-        scroller.set_strip(render.build_strip(games, tz(), league_colors), (version, int(time.time() // 60)))
+        show_logos = state.settings.get("logos", True) is not False
+        scroller.set_strip(render.build_strip(games, tz(), league_colors, logo_cache.get if show_logos else None),
+                           (version, int(time.time() // 60), show_logos, logo_cache.version))
         return scroller.frame(step)
 
     return next_frame

@@ -17,17 +17,40 @@ const C = { W: [255, 255, 255], DIM: [110, 110, 110], LIVE: [255, 200, 0], FIN: 
 function preStatus(g) { const d = new Date(g.start); const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, " $1M").split(" ");
   if (d.toDateString() === new Date().toDateString()) return [t[0], t[1] || ""];
   return [d.toLocaleDateString([], { weekday: "short" }).toUpperCase(), t[0] + (t[1] || "")[0]]; }
-function gameCard(g) {
+// ---- team logos: 15x15 LED-ready PNGs from the server (/api/logo) ----
+const LOGO = 15, LOGO_PX = {}, LOGO_LISTENERS = new Set();
+function logoPx(url) {
+  if (!url || !url.startsWith("https://a.espncdn.com/")) return null;
+  if (url in LOGO_PX) return LOGO_PX[url];
+  LOGO_PX[url] = null;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas"); c.width = c.height = LOGO;
+    const x = c.getContext("2d"); x.drawImage(img, 0, 0, LOGO, LOGO);
+    LOGO_PX[url] = x.getImageData(0, 0, LOGO, LOGO).data; LOGO_LISTENERS.forEach(f => f());
+  };
+  img.src = "/api/logo?s=" + LOGO + "&u=" + encodeURIComponent(url);
+  return null;
+}
+function blitLogo(b, x0, y0, d) {
+  for (let y = 0; y < LOGO; y++) for (let x = 0; x < LOGO; x++) {
+    const i = (y * LOGO + x) * 4, o = ((y0 + y) * b.w + x0 + x) * 3;
+    b.px[o] = d[i]; b.px[o + 1] = d[i + 1]; b.px[o + 2] = d[i + 2];
+  }
+}
+function gameCard(g, logos) {
+  const lw = logos ? LOGO + 1 : 0;
   const BOX = 27, sa = String(g.away.score || ""), sh = String(g.home.score || ""), showS = g.state !== "pre";
   const sw = showS ? Math.max(tw(sa, 2), tw(sh, 2), 12) : 0;
   let [l1, l2] = g.state === "pre" ? preStatus(g) : g.status; const col = g.state === "pre" ? C.UP : g.state === "post" ? C.FIN : C.LIVE;
   const bases = g.sport === "baseball" && g.state === "in";
   const stw = Math.max(tw(l1), tw(l2), bases ? 21 : 0), posw = g.sport === "football" ? 4 : 0;
-  const w = BOX + posw + (showS ? 3 + sw : 0) + 5 + stw + 2, b = makeBuf(w);
+  const w = lw + BOX + posw + (showS ? 3 + sw : 0) + 5 + stw + 2, b = makeBuf(w);
   let leader = null; if (showS && /^\d+$/.test(sa) && /^\d+$/.test(sh) && sa !== sh) leader = +sa > +sh ? "away" : "home";
   [["away", g.away, 1], ["home", g.home, 17]].forEach(([side, t, y]) => {
-    const tc = ledSafe(hexRgb(t.color)); fill(b, 0, y, BOX, 15, tc); const a = t.abbr.slice(0, 4), aw = tw(a);
-    text(b, Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, (0.299 * tc[0] + 0.587 * tc[1] + 0.114 * tc[2]) > 150 ? [0, 0, 0] : C.W); let x = BOX;
+    if (logos) { const d = logoPx(t.logo); if (d) blitLogo(b, 0, y, d); }
+    const tc = ledSafe(hexRgb(t.color)); fill(b, lw, y, BOX, 15, tc); const a = t.abbr.slice(0, 4), aw = tw(a);
+    text(b, lw + Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, (0.299 * tc[0] + 0.587 * tc[1] + 0.114 * tc[2]) > 150 ? [0, 0, 0] : C.W); let x = lw + BOX;
     if (posw) { if (g.situation.possession === t.id) fill(b, x + 1, y + 6, 2, 3, g.situation.redzone ? C.RED : [200, 120, 40]); x += posw; }
     if (showS) { const s = side === "away" ? sa : sh; text(b, x + 3 + sw - tw(s, 2), y + 1, s, g.state === "post" && leader && leader !== side ? C.DIM : C.W, 2); }
   });
@@ -41,9 +64,9 @@ function messageBuf(top, big, col) {
   else { text(b, Math.max(0, (192 - tw(top)) / 2 | 0), 12, top, col || C.UP); }
   return b;
 }
-function buildStrip(games) {
+function buildStrip(games, logos = true) {
   const parts = []; let last = null;
-  games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g)); });
+  games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g, logos)); });
   if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
   const total = parts.reduce((s, p) => s + p.w + 12, 0), b = makeBuf(total); let x = 0;
   parts.forEach(p => { for (let j = 0; j < 32; j++) b.px.set(p.px.subarray(j * p.w * 3, (j + 1) * p.w * 3), (j * total + x) * 3); x += p.w + 6; fill(b, x, 4, 1, 24, C.DIV); x += 6; });
@@ -100,9 +123,13 @@ function nightMode(settings) {
 class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
-  set(games) { this.setStrip(buildStrip(games)); }
+  set(games) {
+    this.games = games; this.setStrip(buildStrip(games, this.logos !== false));
+    if (!this.onLogo) { this.onLogo = () => { if (this.games && this.strip === this.gamesStrip) this.set(this.games); }; LOGO_LISTENERS.add(this.onLogo); }
+    this.gamesStrip = this.strip;
+  }
   setStrip(buf) { this.strip = buf; if (buf.w <= 192) this.off = 0; else this.off %= buf.w; }
-  stop() { cancelAnimationFrame(this.raf); }
+  stop() { cancelAnimationFrame(this.raf); if (this.onLogo) LOGO_LISTENERS.delete(this.onLogo); }
   tick(ts) {
     this.raf = requestAnimationFrame(this.tick);
     if (ts - this.last < 25) return; this.last = ts;

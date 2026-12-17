@@ -16,6 +16,7 @@ The board only ever sends the SHA-256 of that token, and never sees a password.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -37,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "shared"))
 import demo_data  # noqa: E402
 import espn       # noqa: E402
+import logos as logos_mod  # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
 DEMO = os.environ.get("SCORETIME_DEMO") == "1"
@@ -355,6 +357,23 @@ def teams(league: str):
         raise HTTPException(502, f"score provider error: {e}")
 
 
+LOGOS = logos_mod.LogoCache(Path(os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))).parent / "logos")
+
+
+@app.get("/api/logo")
+def logo(u: str, s: int = 15):
+    """A team logo shrunk for the LED preview (same pixels the Pi draws)."""
+    if s not in (15, 30) or not u.startswith(logos_mod.ALLOWED_PREFIX) or len(u) > 300:
+        raise HTTPException(400, "bad logo request")
+    img = LOGOS.get(u, s, wait=True)
+    if img is None:
+        raise HTTPException(404, "logo not available")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
 class ClaimIn(BaseModel):
     code: str = Field(min_length=4, max_length=12)
     name: str = Field(default="My Score Time", max_length=40)
@@ -452,6 +471,7 @@ class SettingsIn(BaseModel):
     speed: int | None = Field(default=None, ge=1, le=4)
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
+    logos: bool | None = None
     night: NightIn | None = None
 
 
@@ -460,7 +480,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone", "alerts"):
+        for k in ("brightness", "speed", "timezone", "alerts", "logos"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
