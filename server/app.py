@@ -127,7 +127,23 @@ def games_for_selection(sel: dict[str, Any]) -> list[dict[str, Any]]:
             all_games[lg] = []
     sel = dict(sel)
     sel["pinned"] = list(pinned)
-    return espn.select_games(all_games, sel)
+    out = espn.select_games(all_games, sel)
+    if len(out) == 1 and "focus_team" in out[0]:
+        out[0] = {**out[0], "extras": game_extras(out[0])}
+    return out
+
+
+def game_extras(g: dict[str, Any]) -> dict[str, Any]:
+    """Game mode extras (last play, team stats, win probability); empty before kickoff."""
+    empty = {"last_play": "", "stats": [], "winprob": None}
+    if g["state"] == "pre":
+        return empty
+    if DEMO:
+        return demo_data.extras(g)
+    try:
+        return cache.summary(g["league"], g)
+    except Exception:
+        return empty
 
 
 def _check_league(league: str):
@@ -492,6 +508,9 @@ class SettingsIn(BaseModel):
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
     logos: bool | None = None
+    gm_play: bool | None = None        # game mode: last play ticker
+    gm_stats: bool | None = None       # game mode: team stat rows
+    gm_winprob: bool | None = None     # game mode: win probability bar
     night: NightIn | None = None
 
 
@@ -500,7 +519,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone", "alerts", "logos"):
+        for k in ("brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v

@@ -105,3 +105,29 @@ def raw_teams(league: str) -> dict:
                        "shortDisplayName": _TEAMS[k][2].split()[-1], "color": _TEAMS[k][3],
                        "alternateColor": _TEAMS[k][4]}} for k in keys]
     return {"sports": [{"leagues": [{"teams": teams}]}]}
+
+
+_DEMO_PLAYS = {
+    "football": ["P.Mahomes pass short right to T.Kelce for 12 yards", "I.Pacheco left guard for 4 yards",
+                 "J.Allen scrambles right end for 9 yards", "H.Butker 41 yard field goal is GOOD"],
+    "basketball": ["Jayson Tatum makes 26-foot three point jumper", "Nikola Jokic defensive rebound",
+                   "LeBron James driving layup", "Stephen Curry makes free throw 1 of 2"],
+    "hockey": ["Shot on goal by Connor McDavid saved by Ilya Sorokin", "Faceoff won by Auston Matthews",
+               "Hit by Tom Wilson on Brad Marchand"],
+    "soccer": ["Corner, Arsenal. Conceded by Ben White.", "Attempt saved. Bukayo Saka right footed shot."],
+    "baseball": ["Judge singled to left.", "Soto walked.", "Ohtani struck out swinging."],
+}
+
+
+def extras(game: dict) -> dict:
+    """Offline stand-in for espn.normalize_summary (demo mode)."""
+    sport = game.get("sport", "football")
+    tick = int(time.time() // 20)
+    plays = _DEMO_PLAYS.get(sport, _DEMO_PLAYS["football"])
+    rnd = random.Random(f"{game['id']}:{tick}")
+    labels = {"football": ["YARDS", "PASS", "RUSH", "TURNOVERS"], "basketball": ["FG%", "REB", "AST", "TO"],
+              "hockey": ["SHOTS", "HITS", "FACEOFF%"], "soccer": ["POSS%", "SHOTS", "CORNERS"],
+              "baseball": ["HITS", "ERRORS", "K"]}.get(sport, ["YARDS"])
+    stats = [[lbl, str(rnd.randint(3, 60)), str(rnd.randint(3, 60))] for lbl in labels]
+    winprob = None if sport in ("hockey", "soccer") else round(rnd.uniform(0.2, 0.8), 3)
+    return {"last_play": plays[tick % len(plays)], "stats": stats, "winprob": winprob}

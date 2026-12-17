@@ -1,7 +1,7 @@
 /* Score Time LED renderer for the browser.
  * Same layout as device/scoretime/render.py, drawn on a 192x32 canvas.
  * Used by the phone app preview (index.html) and the virtual board (demo.html). */
-var FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
+var FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],",":["00","00","00","00","01","01","10"],"%":["11001","11010","00010","00100","01000","01011","10011"],"*":["000","101","010","101","000","000","000"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
 var LEAGUE_COLORS = {};
 function hexRgb(h) { h = (h || "444444").replace("#", ""); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
 function ledSafe(c, min = 90) { const p = Math.max(...c); if (p >= min) return c; if (!p) return [60, 60, 60]; return c.map(v => Math.min(255, Math.round(v * min / p))); }
@@ -58,28 +58,60 @@ function gameCard(g, logos) {
   text(b, w - stw - 2, 5, l1, col); text(b, w - stw - 2, 21, l2, col);
   return b;
 }
-// Game mode (same layout as render.focus_screen): one game held still.
-function focusBuf(g, logos) {
-  const W = 192, L = 30, b = makeBuf(W), showS = g.state !== "pre";
+// Game mode (same layout as render.focus_base / focus_ticker): one game held still.
+function focusShow(g, show) {
+  show = show || {}; const ex = g.extras || {};
+  return { play: show.play !== false ? ex.last_play || "" : "", stats: show.stats !== false ? ex.stats || [] : [],
+           wp: show.winprob !== false && typeof ex.winprob === "number" ? ex.winprob : null };
+}
+function gmShow(s) { s = s || {}; return { play: s.gm_play !== false, stats: s.gm_stats !== false, winprob: s.gm_winprob !== false }; }
+function sitLines(g) {
+  const s = g.situation || {}; if (g.state !== "in") return ["", ""];
+  if (g.sport === "football") return [(s.down || "").toUpperCase(), (s.spot || "").toUpperCase()];
+  if (g.sport === "baseball" && "outs" in s) return [`${s.balls || 0}-${s.strikes || 0}`, `${s.outs} OUT${s.outs === 1 ? "" : "S"}`];
+  return ["", ""];
+}
+function focusBuf(g, logos, t = 0, show = null) {
+  const W = 192, L = 30, b = makeBuf(W), showS = g.state !== "pre", f = focusShow(g, show), compact = !!(f.play || f.stats.length);
   const sa = String(g.away.score || ""), sh = String(g.home.score || "");
   let leader = null; if (showS && /^\d+$/.test(sa) && /^\d+$/.test(sh) && sa !== sh) leader = +sa > +sh ? "away" : "home";
   const sc = side => g.state === "post" && leader && leader !== side ? C.DIM : C.W;
-  [["away", g.away, 1], ["home", g.home, W - L - 1]].forEach(([side, t, x]) => {
-    const d = logos ? logoPx(t.logo, L) : null, col = ledSafe(hexRgb(t.color));
+  [["away", g.away, 1], ["home", g.home, W - L - 1]].forEach(([side, tm, x]) => {
+    const d = logos ? logoPx(tm.logo, L) : null, col = ledSafe(hexRgb(tm.color));
     if (d) blitLogo(b, x, 0, d, L);
-    else { fill(b, x, 0, L, L, col); const a = t.abbr.slice(0, 4); text(b, x + ((L - tw(a)) >> 1), 11, a, textOn(col)); }
-    if (g.focus_team && g.focus_team === t.id) fill(b, x + 3, 31, L - 6, 1, ledSafe(hexRgb(t.color), 160));
+    else { fill(b, x, 0, L, L, col); const a = tm.abbr.slice(0, 4); text(b, x + ((L - tw(a)) >> 1), 11, a, textOn(col)); }
+    if (g.focus_team && g.focus_team === tm.id) fill(b, x + 3, 31, L - 6, 1, ledSafe(hexRgb(tm.color), 160));
   });
-  const left = L + 4, right = W - L - 4, ha = g.home.abbr.slice(0, 4);
-  text(b, left, 1, g.away.abbr.slice(0, 4), C.W); text(b, right - tw(ha), 1, ha, C.W);
-  if (showS) { text(b, left, 12, sa, sc("away"), 2); text(b, right - tw(sh, 2), 12, sh, sc("home"), 2); }
+  const left = L + 4, right = W - L - 4, iw = right - left, ha = g.home.abbr.slice(0, 4), sy = compact ? 8 : 12;
+  text(b, left, 0, g.away.abbr.slice(0, 4), C.W); text(b, right - tw(ha), 0, ha, C.W);
+  if (showS) { text(b, left, sy, sa, sc("away"), 2); text(b, right - tw(sh, 2), sy, sh, sc("home"), 2); }
   const sit = g.situation || {};
   if (g.sport === "football" && (sit.possession === g.away.id || sit.possession === g.home.id)) {
     const ball = sit.redzone ? C.RED : [200, 120, 40];
-    if (sit.possession === g.away.id) fill(b, left + tw(sa, 2) + 2, 17, 2, 3, ball); else fill(b, right - tw(sh, 2) - 4, 17, 2, 3, ball);
+    if (sit.possession === g.away.id) fill(b, left + tw(sa, 2) + 2, sy + 5, 2, 3, ball); else fill(b, right - tw(sh, 2) - 4, sy + 5, 2, 3, ball);
   }
   const [l1, l2] = g.state === "pre" ? preStatus(g) : g.status, col = g.state === "pre" ? C.UP : g.state === "post" ? C.FIN : C.LIVE;
-  text(b, 96 - (tw(l1) >> 1), 9, l1, col); text(b, 96 - (tw(l2 || "") >> 1), 19, l2 || "", col);
+  if (compact) {
+    const st = [l1, l2].filter(Boolean).join(" "); text(b, 96 - (tw(st) >> 1), 0, st, col);
+    const [s1, s2] = sitLines(g); text(b, 96 - (tw(s1) >> 1), 8, s1, C.UP); text(b, 96 - (tw(s2) >> 1), 15, s2, C.UP);
+    // bottom row: last play scrolling by, then one team-stat row at a time
+    const items = [];
+    if (f.play) { const p = f.play.toUpperCase(); items.push(["play", p, (tw(p) + iw) / 40]); }
+    f.stats.forEach(r => items.push(["stat", r, 3]));
+    const total = items.reduce((s, i) => s + i[2], 0); let pos = t % total;
+    const row = makeBuf(iw);
+    for (const [kind, v, d] of items) {
+      if (pos < d) {
+        if (kind === "play") text(row, iw - Math.floor(pos * 40), 0, v, C.W);
+        else { const [lbl, a, h] = v.map(String); text(row, 0, 0, a, C.W); text(row, iw - tw(h), 0, h, C.W); text(row, (iw - tw(lbl)) >> 1, 0, lbl, C.LIVE); }
+        break;
+      }
+      pos -= d;
+    }
+    for (let y = 0; y < 7; y++) b.px.set(row.px.subarray(y * iw * 3, (y + 1) * iw * 3), ((23 + y) * W + left) * 3);
+  } else { text(b, 96 - (tw(l1) >> 1), 9, l1, col); text(b, 96 - (tw(l2 || "") >> 1), 19, l2 || "", col); }
+  if (f.wp !== null) { const hw = Math.max(0, Math.min(iw, Math.round(iw * f.wp)));
+    fill(b, left, 31, iw - hw, 1, ledSafe(hexRgb(g.away.color), 160)); fill(b, left + iw - hw, 31, hw, 1, ledSafe(hexRgb(g.home.color), 160)); }
   return b;
 }
 function leagueCard(lbl, color) { const w = tw(lbl, 2) + 10, b = makeBuf(w); fill(b, 0, 4, w, 24, ledSafe(hexRgb(color), 120)); text(b, 5, 9, lbl, C.W, 2); return b; }
@@ -152,7 +184,9 @@ class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
   set(games) {
-    this.games = games; this.setStrip(buildStrip(games, this.logos !== false));
+    this.games = games;
+    this.focusGame = games.length === 1 && "focus_team" in games[0] ? games[0] : null;
+    this.setStrip(buildStrip(games, this.logos !== false));
     if (!this.onLogo) { this.onLogo = () => { if (this.games && this.strip === this.gamesStrip) this.set(this.games); }; LOGO_LISTENERS.add(this.onLogo); }
     this.gamesStrip = this.strip;
   }
@@ -163,6 +197,7 @@ class LedPreview {
     if (ts - this.last < 25) return; this.last = ts;
     const { ctx } = this, k = this.bright;
     let s = this.strip;
+    if (this.focusGame && s === this.gamesStrip) s = focusBuf(this.focusGame, this.logos !== false, ts / 1000, this.show);
     if (this.blank) { s = makeBuf(192); this.alerts = []; }
     else if (this.alerts.length) {
       const al = this.alerts[0]; al.t0 ||= ts; const t = (ts - al.t0) / 1000;

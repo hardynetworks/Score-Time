@@ -208,7 +208,14 @@ class LocalSource:
                     all_games[lg] = self.cache.games(lg)
             except Exception as e:  # one bad league shouldn't blank the board
                 log.warning("fetch %s failed: %s", lg, e)
-        self.state.set_games(espn.select_games(all_games, sel))
+        games = espn.select_games(all_games, sel)
+        if len(games) == 1 and "focus_team" in games[0] and games[0]["state"] != "pre":
+            try:
+                ex = demo_data.extras(games[0]) if self.demo else self.cache.summary(games[0]["league"], games[0])
+                games[0] = {**games[0], "extras": ex}
+            except Exception as e:
+                log.warning("game summary failed: %s", e)
+        self.state.set_games(games)
         return 5 if self.demo else self.cfg["poll_seconds"]
 
 
@@ -349,11 +356,19 @@ def build_frame_source(state: State, cfg, width: int):
         show_logos = state.settings.get("logos", True) is not False
         if len(games) == 1 and "focus_team" in games[0]:
             # game mode: hold the one game still (alerts above still flash over it)
-            key = (version, int(time.time() // 60), show_logos, logo_cache.version)
+            st = state.settings
+            show = {k: st.get("gm_" + k, True) is not False for k in ("play", "stats", "winprob")}
+            key = (version, int(time.time() // 60), show_logos, logo_cache.version, tuple(show.values()))
             if focus_cache.get("key") != key:
                 focus_cache["key"] = key
-                focus_cache["img"] = render.focus_screen(games[0], tz(), logo_cache.get if show_logos else None, width)
-            return focus_cache["img"]
+                focus_cache["img"] = render.focus_base(games[0], tz(), logo_cache.get if show_logos else None,
+                                                       width, show)
+            row = render.focus_ticker(games[0], time.time(), show, width)
+            if row is None:
+                return focus_cache["img"]
+            img = focus_cache["img"].copy()
+            img.paste(row, (render.FOCUS_LOGO + 4, 23))
+            return img
         # rebuild when data changes, and once a minute so pre-game times stay right
         show_logos = state.settings.get("logos", True) is not False
         scroller.set_strip(render.build_strip(games, tz(), league_colors, logo_cache.get if show_logos else None),
