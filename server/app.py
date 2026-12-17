@@ -1,0 +1,321 @@
+"""
+Score Time cloud backend (FastAPI + SQLite).
+
+  uvicorn app:app --host 0.0.0.0 --port 8000          # real ESPN data
+  SCORETIME_DEMO=1 uvicorn app:app --port 8000      # offline demo data
+
+Two kinds of clients:
+  * the phone web app (static/index.html)  -> /api/me/...   (Bearer user token)
+  * LED devices                            -> /api/device/... (X-Device-Id/Secret)
+
+ACCOUNTS ARE A MOCKUP: /api/auth/anon hands out a random bearer token that the
+web app keeps in localStorage. Before real users, swap in proper auth
+(e.g. Supabase Auth, Clerk, Auth0, or email magic links) - only `current_user`
+needs to change.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "shared"))
+import demo_data  # noqa: E402
+import espn       # noqa: E402
+
+DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
+DEMO = os.environ.get("SCORETIME_DEMO") == "1"
+PAIR_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"   # no 0/O, 1/I, 5/S, 8/B, 2/Z lookalikes
+
+app = FastAPI(title="Score Time API", version="0.1")
+cache = espn.ScoreCache()
+
+
+# --------------------------------------------------------------------------- #
+# DB
+# --------------------------------------------------------------------------- #
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, hardware_id TEXT, model TEXT,
+  pair_code TEXT UNIQUE, user_id INTEGER REFERENCES users(id),
+  name TEXT DEFAULT 'My Score Time',
+  selection TEXT NOT NULL DEFAULT '{"leagues":{},"pinned":[],"hide_final":false}',
+  settings TEXT NOT NULL DEFAULT '{"brightness":70,"speed":1,"timezone":null}',
+  last_seen REAL, created REAL NOT NULL);
+"""
+
+
+@contextmanager
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+with db() as _c:
+    _c.executescript(SCHEMA)
+
+
+def _h(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def _new_pair_code(conn) -> str:
+    while True:
+        code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(6))
+        if not conn.execute("SELECT 1 FROM devices WHERE pair_code=?", (code,)).fetchone():
+            return code
+
+
+# --------------------------------------------------------------------------- #
+# Scores (cached; demo mode bypasses the network)
+# --------------------------------------------------------------------------- #
+def league_games(league: str) -> list[dict[str, Any]]:
+    if DEMO:
+        return espn.normalize_scoreboard(league, demo_data.raw_scoreboard(league))
+    return cache.games(league)
+
+
+def league_teams(league: str) -> list[dict[str, Any]]:
+    if DEMO:
+        return espn.normalize_teams(league, demo_data.raw_teams(league))
+    return cache.teams(league)
+
+
+def games_for_selection(sel: dict[str, Any]) -> list[dict[str, Any]]:
+    leagues = {k for k, v in sel.get("leagues", {}).items() if v.get("mode", "off") != "off"}
+    pinned = set(sel.get("pinned", []))
+    # a pinned game can be from a league that is otherwise "off"
+    leagues |= {p.split(":")[0] for p in sel.get("pinned_leagues", [])}
+    all_games: dict[str, list] = {}
+    for lg in leagues:
+        if lg not in espn.LEAGUES:
+            continue
+        try:
+            all_games[lg] = league_games(lg)
+        except Exception:
+            all_games[lg] = []
+    sel = dict(sel)
+    sel["pinned"] = list(pinned)
+    return espn.select_games(all_games, sel)
+
+
+def _check_league(league: str):
+    if league not in espn.LEAGUES:
+        raise HTTPException(404, "unknown league")
+
+
+# --------------------------------------------------------------------------- #
+# Device API
+# --------------------------------------------------------------------------- #
+class RegisterIn(BaseModel):
+    hardware_id: str = Field(max_length=64)
+    model: str = Field(default="", max_length=64)
+
+
+@app.post("/api/device/register")
+def device_register(body: RegisterIn):
+    """Called by a new/reset Pi. Returns credentials; the device then shows its pair code."""
+    device_id = "dev_" + secrets.token_hex(8)
+    secret = secrets.token_urlsafe(32)
+    with db() as c:
+        code = _new_pair_code(c)
+        c.execute("INSERT INTO devices (id, secret_hash, hardware_id, model, pair_code, created) VALUES (?,?,?,?,?,?)",
+                  (device_id, _h(secret), body.hardware_id, body.model, code, time.time()))
+    return {"device_id": device_id, "device_secret": secret}
+
+
+def current_device(x_device_id: str = Header(...), x_device_secret: str = Header(...)) -> sqlite3.Row:
+    with db() as c:
+        row = c.execute("SELECT * FROM devices WHERE id=?", (x_device_id,)).fetchone()
+        if not row or not secrets.compare_digest(row["secret_hash"], _h(x_device_secret)):
+            raise HTTPException(401, "bad device credentials")
+        c.execute("UPDATE devices SET last_seen=? WHERE id=?", (time.time(), x_device_id))
+        return row
+
+
+@app.get("/api/device/feed")
+def device_feed(dev: sqlite3.Row = Depends(current_device)):
+    if dev["user_id"] is None:
+        return {"paired": False, "pair_code": dev["pair_code"], "poll_seconds": 5}
+    sel = json.loads(dev["selection"])
+    games = games_for_selection(sel)
+    live = any(g["state"] == "in" for g in games)
+    return {"paired": True, "games": games, "settings": json.loads(dev["settings"]),
+            "poll_seconds": 15 if live else 60}
+
+
+# --------------------------------------------------------------------------- #
+# User API (phone web app)
+# --------------------------------------------------------------------------- #
+@app.post("/api/auth/anon")
+def auth_anon():
+    token = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("INSERT INTO users (token_hash, created) VALUES (?,?)", (_h(token), time.time()))
+    return {"token": token}
+
+
+def current_user(authorization: str = Header(...)) -> int:
+    token = authorization.removeprefix("Bearer ").strip()
+    with db() as c:
+        row = c.execute("SELECT id FROM users WHERE token_hash=?", (_h(token),)).fetchone()
+    if not row:
+        raise HTTPException(401, "sign in again")
+    return row["id"]
+
+
+def _own_device(c, user_id: int, device_id: str) -> sqlite3.Row:
+    row = c.execute("SELECT * FROM devices WHERE id=? AND user_id=?", (device_id, user_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "display not found")
+    return row
+
+
+def _device_out(row) -> dict[str, Any]:
+    online = row["last_seen"] is not None and time.time() - row["last_seen"] < 180
+    return {"id": row["id"], "name": row["name"], "online": online, "last_seen": row["last_seen"],
+            "selection": json.loads(row["selection"]), "settings": json.loads(row["settings"])}
+
+
+@app.get("/api/leagues")
+def leagues():
+    return [{"key": k, "label": v["label"], "name": v["name"], "sport": v["sport"], "color": v["color"]}
+            for k, v in espn.LEAGUES.items()]
+
+
+@app.get("/api/leagues/{league}/games")
+def games(league: str):
+    _check_league(league)
+    try:
+        return league_games(league)
+    except Exception as e:
+        raise HTTPException(502, f"score provider error: {e}")
+
+
+@app.get("/api/leagues/{league}/teams")
+def teams(league: str):
+    _check_league(league)
+    try:
+        return league_teams(league)
+    except Exception as e:
+        raise HTTPException(502, f"score provider error: {e}")
+
+
+class ClaimIn(BaseModel):
+    code: str = Field(min_length=4, max_length=12)
+    name: str = Field(default="My Score Time", max_length=40)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+@app.get("/api/me/devices")
+def my_devices(uid: int = Depends(current_user)):
+    with db() as c:
+        rows = c.execute("SELECT * FROM devices WHERE user_id=? ORDER BY created", (uid,)).fetchall()
+    return [_device_out(r) for r in rows]
+
+
+@app.post("/api/me/devices/claim")
+def claim(body: ClaimIn, uid: int = Depends(current_user)):
+    code = body.code.strip().upper()
+    with db() as c:
+        row = c.execute("SELECT * FROM devices WHERE pair_code=? AND user_id IS NULL", (code,)).fetchone()
+        if not row:
+            raise HTTPException(404, "That code didn't match a display. Check the code on the LED screen.")
+        settings = json.loads(row["settings"])
+        settings["timezone"] = body.timezone
+        c.execute("UPDATE devices SET user_id=?, pair_code=NULL, name=?, settings=? WHERE id=?",
+                  (uid, body.name, json.dumps(settings), row["id"]))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (row["id"],)).fetchone()
+    return _device_out(row)
+
+
+class SelectionIn(BaseModel):
+    leagues: dict[str, dict[str, Any]] = {}
+    pinned: list[str] = []
+    pinned_leagues: list[str] = []     # "nfl:401671801" so the server knows where to look
+    hide_final: bool = False
+
+
+@app.put("/api/me/devices/{device_id}/selection")
+def set_selection(device_id: str, body: SelectionIn, uid: int = Depends(current_user)):
+    clean = {k: {"mode": v.get("mode", "off") if v.get("mode") in ("all", "teams", "off") else "off",
+                 "teams": [str(t) for t in v.get("teams", [])][:100]}
+             for k, v in body.leagues.items() if k in espn.LEAGUES}
+    sel = {"leagues": clean, "pinned": body.pinned[:50], "pinned_leagues": body.pinned_leagues[:50],
+           "hide_final": body.hide_final}
+    with db() as c:
+        _own_device(c, uid, device_id)
+        c.execute("UPDATE devices SET selection=? WHERE id=?", (json.dumps(sel), device_id))
+    return sel
+
+
+class SettingsIn(BaseModel):
+    name: str | None = Field(default=None, max_length=40)
+    brightness: int | None = Field(default=None, ge=5, le=100)
+    speed: int | None = Field(default=None, ge=1, le=4)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+@app.put("/api/me/devices/{device_id}/settings")
+def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_user)):
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+        s = json.loads(row["settings"])
+        for k in ("brightness", "speed", "timezone"):
+            v = getattr(body, k)
+            if v is not None:
+                s[k] = v
+        c.execute("UPDATE devices SET settings=?, name=COALESCE(?, name) WHERE id=?",
+                  (json.dumps(s), body.name, device_id))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    return _device_out(row)
+
+
+@app.get("/api/me/devices/{device_id}/preview")
+def preview(device_id: str, uid: int = Depends(current_user)):
+    """Exactly what the LED will show (same filter as /api/device/feed)."""
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+    return games_for_selection(json.loads(row["selection"]))
+
+
+@app.delete("/api/me/devices/{device_id}")
+def unpair(device_id: str, uid: int = Depends(current_user)):
+    """Release the display; it shows a fresh pair code on its next poll."""
+    with db() as c:
+        _own_device(c, uid, device_id)
+        c.execute("UPDATE devices SET user_id=NULL, pair_code=? WHERE id=?", (_new_pair_code(c), device_id))
+    return {"ok": True}
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True, "demo": DEMO}
+
+
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(HERE / "static" / "index.html")

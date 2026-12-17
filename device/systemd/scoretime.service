@@ -1,0 +1,19 @@
+[Unit]
+Description=Score Time LED scoreboard
+After=network-online.target comitup.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/scoretime/device
+Environment=PYTHONUNBUFFERED=1
+Environment=SCORETIME_CONFIG=/etc/scoretime/config.json
+ExecStart=/opt/scoretime/venv/bin/python -m scoretime
+Restart=always
+RestartSec=3
+# rgbmatrix needs root for GPIO timing; it is told not to drop privileges.
+User=root
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

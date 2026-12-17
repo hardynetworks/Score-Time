@@ -1,0 +1,208 @@
+"""
+Turns normalized games into images for a 192x32 (3 x 64x32) LED wall.
+
+Everything is drawn with the built-in 5x7 font so the same code produces
+identical output on real panels, in the terminal simulator, and in PNG/GIF.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from PIL import Image
+
+from .font import HEIGHT as FH, draw_text, text_width
+
+BLACK = (0, 0, 0)
+WHITE = (255, 255, 255)
+DIM = (110, 110, 110)
+LIVE = (255, 200, 0)
+FINAL = (170, 170, 170)
+UPCOMING = (0, 190, 255)
+RED = (255, 40, 40)
+DIVIDER = (40, 40, 40)
+
+BOX_W = 27
+ROW_H = 15
+CARD_GAP = 6
+
+
+def hex_rgb(h: str) -> tuple[int, int, int]:
+    h = (h or "444444").lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def led_safe(rgb: tuple[int, int, int], min_peak: int = 90) -> tuple[int, int, int]:
+    """Very dark team colors (navy, black) disappear on LEDs; lift them."""
+    peak = max(rgb)
+    if peak >= min_peak:
+        return rgb
+    if peak == 0:
+        return (60, 60, 60)
+    k = min_peak / peak
+    return tuple(min(255, int(c * k)) for c in rgb)  # type: ignore[return-value]
+
+
+def text_on(rgb: tuple[int, int, int]):
+    """Black text on light team colors (gold, sky blue), white otherwise."""
+    r, g, b = rgb
+    return BLACK if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else WHITE
+
+
+def _fill(img: Image.Image, x0: int, y0: int, w: int, h: int, color) -> None:
+    img.paste(color, (x0, y0, x0 + w, y0 + h))
+
+
+def _pre_status(game: dict[str, Any], tz) -> tuple[str, str]:
+    start = datetime.fromisoformat(game["start"]).astimezone(tz)
+    today = datetime.now(tz).date()
+    t = start.strftime("%I:%M").lstrip("0")
+    if start.date() == today:
+        return t, start.strftime("%p")
+    return start.strftime("%a").upper(), t + start.strftime("%p")[0]
+
+
+def _status_lines(game: dict[str, Any], tz) -> tuple[str, str, tuple]:
+    if game["state"] == "pre":
+        if game["status"][0] == "PPD":
+            return "PPD", "", RED
+        a, b = _pre_status(game, tz)
+        return a, b, UPCOMING
+    if game["state"] == "post":
+        return game["status"][0], game["status"][1], FINAL
+    return game["status"][0], game["status"][1], LIVE
+
+
+def _draw_bases(img: Image.Image, x: int, y: int, sit: dict[str, Any]) -> int:
+    """Tiny diamond (3 bases) + outs dots. Returns width used."""
+    on = (255, 200, 0)
+    off = (70, 70, 70)
+    # each base is a 3x3 diamond-ish square
+    def base(cx, cy, lit):
+        for dx, dy in [(0, -1), (-1, 0), (0, 0), (1, 0), (0, 1)]:
+            img.putpixel((cx + dx, cy + dy), on if lit else off)
+    base(x + 5, y + 1, sit.get("on2"))
+    base(x + 2, y + 4, sit.get("on3"))
+    base(x + 8, y + 4, sit.get("on1"))
+    for i in range(3):
+        c = RED if i < sit.get("outs", 0) else off
+        _fill(img, x + 12 + i * 3, y + 5, 2, 2, c)
+    return 21
+
+
+def game_card(game: dict[str, Any], tz) -> Image.Image:
+    away, home = game["away"], game["home"]
+    s_a, s_h = str(away.get("score") or ""), str(home.get("score") or "")
+    show_scores = game["state"] != "pre"
+    score_w = max(text_width(s_a, 2), text_width(s_h, 2), 12) if show_scores else 0
+    l1, l2, scol = _status_lines(game, tz)
+    sit = game.get("situation") or {}
+    bases = game["sport"] == "baseball" and game["state"] == "in" and sit
+    status_w = max(text_width(l1), text_width(l2), 21 if bases else 0)
+
+    pos_w = 4 if game["sport"] == "football" else 0
+    width = BOX_W + pos_w + (3 + score_w if show_scores else 0) + 5 + status_w + 2
+    img = Image.new("RGB", (width, 32), BLACK)
+
+    leader = None
+    if show_scores and s_a.isdigit() and s_h.isdigit() and s_a != s_h:
+        leader = "away" if int(s_a) > int(s_h) else "home"
+
+    for side, team, y in (("away", away, 1), ("home", home, 17)):
+        color = led_safe(hex_rgb(team["color"]))
+        _fill(img, 0, y, BOX_W, ROW_H, color)
+        abbr = team["abbr"][:4]
+        tw = text_width(abbr)
+        draw_text(img, (BOX_W - tw) // 2 + (BOX_W - tw) % 2, y + (ROW_H - FH) // 2, abbr, text_on(color))
+        x = BOX_W
+        if pos_w:
+            if sit.get("possession") and sit["possession"] == team["id"]:
+                ball = RED if sit.get("redzone") else (200, 120, 40)
+                _fill(img, x + 1, y + 6, 2, 3, ball)
+            x += pos_w
+        if show_scores:
+            score = s_a if side == "away" else s_h
+            sc = team_score_color(game, side, leader)
+            draw_text(img, x + 3 + score_w - text_width(score, 2), y + 1, score, sc, scale=2)
+
+    sx = width - status_w - 2
+    if bases:
+        draw_text(img, sx, 4, l1 or "", scol)
+        _draw_bases(img, sx, 19, sit)
+        # optional count text replaced by outs dots; inning number next to TOP/BOT
+        draw_text(img, sx + text_width(l1 or "") + 2, 4, l2, scol)
+    else:
+        draw_text(img, sx, 5, l1, scol)
+        draw_text(img, sx, 21, l2, scol)
+    return img
+
+
+def team_score_color(game, side, leader):
+    if game["state"] == "post":
+        return WHITE if leader in (None, side) else DIM
+    return WHITE
+
+
+def league_card(label: str, color_hex: str) -> Image.Image:
+    w = text_width(label, 2) + 10
+    img = Image.new("RGB", (w, 32), BLACK)
+    _fill(img, 0, 4, w, 24, led_safe(hex_rgb(color_hex), 120))
+    draw_text(img, 5, 9, label, WHITE, scale=2)
+    return img
+
+
+def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str]) -> Image.Image:
+    """Concatenate cards (with league headers) into one wide image."""
+    parts: list[Image.Image] = []
+    last_league = None
+    for g in games:
+        if g["league"] != last_league:
+            parts.append(league_card(g["league_label"], league_colors.get(g["league"], "444444")))
+            last_league = g["league"]
+        parts.append(game_card(g, tz))
+    if not parts:
+        return Image.new("RGB", (1, 32), BLACK)
+    total = sum(p.width for p in parts) + CARD_GAP * 2 * len(parts)
+    strip = Image.new("RGB", (total, 32), BLACK)
+    x = 0
+    for p in parts:
+        strip.paste(p, (x, 0))
+        x += p.width + CARD_GAP
+        _fill(strip, x, 4, 1, 24, DIVIDER)
+        x += CARD_GAP
+    return strip
+
+
+def message_screen(line1: str, line2: str = "", big: str | None = None, color=UPCOMING,
+                   width: int = 192) -> Image.Image:
+    """Static screen. If `big` is given it is drawn 2x under a small header."""
+    img = Image.new("RGB", (width, 32), BLACK)
+    if big:
+        draw_text(img, (width - text_width(line1)) // 2, 0, line1, color)
+        draw_text(img, (width - text_width(big, 2)) // 2, 11, big, WHITE, scale=2)
+        return img
+    draw_text(img, max(0, (width - text_width(line1)) // 2), 6, line1, color)
+    if line2:
+        draw_text(img, max(0, (width - text_width(line2)) // 2), 19, line2, WHITE)
+    return img
+
+
+def text_strip(line1: str, line2: str = "", color=UPCOMING) -> Image.Image:
+    """Wide two-line strip for scrolling long messages (Wi-Fi setup etc.)."""
+    w = max(text_width(line1), text_width(line2)) + 4
+    img = Image.new("RGB", (w, 32), BLACK)
+    draw_text(img, 2, 6, line1, color)
+    draw_text(img, 2, 19, line2, WHITE)
+    return img
+
+
+def clock_screen(tz, note: str = "NO LIVE GAMES", width: int = 192) -> Image.Image:
+    now = datetime.now(tz)
+    t = now.strftime("%I:%M").lstrip("0")
+    img = Image.new("RGB", (width, 32), BLACK)
+    draw_text(img, 4, 9, t, WHITE, scale=2)
+    draw_text(img, 4 + text_width(t, 2) + 4, 9, now.strftime("%p"), DIM)
+    draw_text(img, width - text_width(note) - 4, 5, note, DIM)
+    d = now.strftime("%a %b %d").upper()
+    draw_text(img, width - text_width(d) - 4, 19, d, UPCOMING)
+    return img

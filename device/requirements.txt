@@ -1,0 +1,2 @@
+Pillow>=10
+# rgbmatrix (hzeller/rpi-rgb-led-matrix) is built from source by setup/install.sh
