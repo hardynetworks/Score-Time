@@ -54,6 +54,7 @@
   const KEY = "st_virtual_board";
   const $ = id => document.getElementById(id);
   const preview = new LedPreview($("led"));
+  const shownMsgs = new Set();     // "show now" messages already played (like the Pi)
   let creds = null, lastOk = 0, timer = null, snap = {}, lastGames = [], qr = {};
   try { creds = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
 
@@ -115,7 +116,9 @@
         if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
         BOARD_TZ = s.timezone || undefined;
         const idle = feed.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
-        if (games.length || idleOn) preview.set(games, idle); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
+        const msgs = feed.messages || [], kept = msgs.filter(m => m.repeat);
+        msgs.filter(m => !m.repeat && !shownMsgs.has(m.id)).slice(0, 3).forEach(m => { shownMsgs.add(m.id); preview.alerts.push(msgAlert(m)); });
+        if (games.length || idleOn || kept.length) preview.set(games, idle, kept); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
         const live = games.filter(g => g.state === "in").length;
         $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
         status(true, "Live data");

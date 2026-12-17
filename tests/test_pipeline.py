@@ -1,5 +1,7 @@
 """Run: pip install fastapi httpx pillow pytest && pytest -q"""
+import json
 import os
+import time
 import sys
 import tempfile
 from datetime import datetime
@@ -390,3 +392,49 @@ def test_render_loop_runs_demo(tmp_path):
     dev_app.run(cfg, dummy, frames=300, on_frame=shown.append)
     assert len(shown) == 300 and all(im.size == (192, 32) for im in shown)
     assert any(im.getbbox() for im in shown)
+
+
+def test_custom_messages_api_and_feed():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-msg"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "msg@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/messages"
+    assert server.clean_message("  Dinner\u2019s   ready \u2014 now!\U0001F355 ") == "DINNER'S READY - NOW!"
+    assert c.post(url, json={"text": "\U0001F355\U0001F355"}).status_code == 400
+    assert c.post(url, json={"text": "hi", "color": "red"}).status_code == 422
+    keep = c.post(url, json={"text": "Happy birthday Mom!", "color": "ff64c8", "repeat": True}).json()["message"]
+    once = c.post(url, json={"text": "Dinner's ready", "repeat": False}).json()["message"]
+    assert keep["text"] == "HAPPY BIRTHDAY MOM!" and keep["color"] == "FF64C8" and "expires" in once
+    feed = c.get("/api/device/feed", headers=h).json()
+    assert [m["id"] for m in feed["messages"]] == [keep["id"], once["id"]]
+    assert "messages" not in feed["settings"] and feed["poll_seconds"] == 5
+    # an unplayed "show now" message drops out after ONCE_SECONDS
+    with server.db() as db:
+        s = json.loads(db.execute("SELECT settings FROM devices WHERE id=?", (d["id"],)).fetchone()[0])
+    assert [m["id"] for m in server.active_messages(s, now=time.time() + server.ONCE_SECONDS + 1)] == [keep["id"]]
+    r = c.delete(f"{url}/{keep['id']}").json()
+    assert [m["id"] for m in r["settings"]["messages"]] == [once["id"]]
+    for i in range(server.MSG_MAX):
+        assert c.post(url, json={"text": f"M{i}", "repeat": True}).status_code == 200
+    assert c.post(url, json={"text": "ONE TOO MANY", "repeat": True}).status_code == 400
+
+
+def test_message_rendering_and_queue():
+    from scoretime import app as dev_app
+    card = render.message_card({"text": "GO TEAM", "color": "FFC800"})
+    assert card.size[1] == 32 and card.getbbox()
+    strip = render.build_strip([], None, {}, messages=[{"text": "GO TEAM", "color": "FFC800", "repeat": True}])
+    assert strip.width >= card.width
+    f0 = render.alert_frame({"kind": "msg", "text": "HI", "color": "00BEFF"}, 2.0, None)
+    assert f0.size == (192, 32) and f0.getpixel((5, 1)) != (0, 0, 0)   # rails on
+    st = dev_app.State()
+    msgs = [{"id": "a", "text": "NOW", "repeat": False}, {"id": "b", "text": "KEEP", "repeat": True}]
+    assert st.take_messages(msgs) == [msgs[1]]
+    assert len(st.alert_queue) == 1 and st.alert_queue[0]["kind"] == "msg" and st.alert_queue[0]["seconds"] > 5
+    st.take_messages(msgs)
+    assert len(st.alert_queue) == 1          # each "show now" message plays once
