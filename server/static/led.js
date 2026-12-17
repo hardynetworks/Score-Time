@@ -1,7 +1,7 @@
 /* Score Time LED renderer for the browser.
  * Same layout as device/scoretime/render.py, drawn on a 192x32 canvas.
  * Used by the phone app preview (index.html) and the virtual board (demo.html). */
-var FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],",":["00","00","00","00","01","01","10"],"%":["11001","11010","00010","00100","01000","01011","10011"],"*":["000","101","010","101","000","000","000"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
+var FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],",":["00","00","00","00","01","01","10"],"%":["11001","11010","00010","00100","01000","01011","10011"],"*":["000","101","010","101","000","000","000"],"°":["010","101","010","000","000","000","000"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
 var LEAGUE_COLORS = {};
 function hexRgb(h) { h = (h || "444444").replace("#", ""); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
 function ledSafe(c, min = 90) { const p = Math.max(...c); if (p >= min) return c; if (!p) return [60, 60, 60]; return c.map(v => Math.min(255, Math.round(v * min / p))); }
@@ -14,7 +14,8 @@ function text(b, x, y, t, c, s = 1) {
     x += (g[0].length + 1) * s; }
 }
 const C = { W: [255, 255, 255], DIM: [110, 110, 110], LIVE: [255, 200, 0], FIN: [170, 170, 170], UP: [0, 190, 255], RED: [255, 40, 40], DIV: [40, 40, 40] };
-function preStatus(g) { const d = new Date(g.start); const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, " $1M").split(" ");
+function preStatus(g) { const d = new Date(g.start);
+  if (g.time_valid === false) return [d.toLocaleDateString([], { weekday: "short" }).toUpperCase(), d.toLocaleDateString([], { month: "short", day: "numeric" }).toUpperCase()]; const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, " $1M").split(" ");
   if (d.toDateString() === new Date().toDateString()) return [t[0], t[1] || ""];
   return [d.toLocaleDateString([], { weekday: "short" }).toUpperCase(), t[0] + (t[1] || "")[0]]; }
 // ---- team logos: 15x15 LED-ready PNGs from the server (/api/logo) ----
@@ -134,10 +135,61 @@ function messageBuf(top, big, col) {
   else { text(b, Math.max(0, (192 - tw(top)) / 2 | 0), 12, top, col || C.UP); }
   return b;
 }
-function buildStrip(games, logos = true) {
+// ---- between games (same as render.next_card / standings_card / weather_card) ----
+function joinH(parts) { const w = parts.reduce((s, p) => s + p[0].w, 0), b = makeBuf(Math.max(1, w)); let x = 0;
+  parts.forEach(([p]) => { for (let j = 0; j < 32; j++) b.px.set(p.px.subarray(j * p.w * 3, (j + 1) * p.w * 3), (j * w + x) * 3); x += p.w; }); return b; }
+function countdown(iso) {
+  const m = Math.floor((new Date(iso) - Date.now()) / 60000);
+  if (m <= 0) return "STARTING"; if (m < 60) return `IN ${m} MIN`;
+  if (m < 1440) { const h = Math.floor(m / 60); return `IN ${h} HR${h === 1 ? "" : "S"}`; }
+  const d = Math.round(m / 1440); return `IN ${d} DAY${d === 1 ? "" : "S"}`;
+}
+function nextCard(g, logos) {
+  const label = "NEXT GAME", when = countdown(g.start), lw = Math.max(tw(label), tw(when)) + 6, lb = makeBuf(lw);
+  text(lb, 0, 6, label, C.DIM); text(lb, 0, 19, when, C.LIVE);
+  return joinH([[lb], [gameCard(g, logos)]]);
+}
+function standingsCard(gr, logos) {
+  const ents = gr.teams.map(t => [t, (logos ? LOGO + 2 : 0) + Math.max(tw(t.abbr), tw(t.record), tw(t.extra || ""))]);
+  const title = `${gr.league_label || ""} ${gr.name}`.trim();
+  const b = makeBuf(Math.max(tw(title), ents.reduce((s, e) => s + e[1], 0) + 8 * (ents.length - 1)));
+  text(b, 0, 0, title, C.UP); let x = 0;
+  ents.forEach(([t, w]) => { let tx = x;
+    if (logos) { const d = logoPx(t.logo); if (d) blitLogo(b, x, 9, d); tx += LOGO + 2; }
+    const mine = t.id === gr.team_id;
+    text(b, tx, 9, t.abbr, mine ? C.LIVE : C.W); text(b, tx, 17, t.record, mine ? C.W : C.DIM); text(b, tx, 25, t.extra || "", C.DIM);
+    x += w + 8; });
+  return b;
+}
+let BOARD_TZ = undefined;   // set from the board's time zone setting
+function tempColor(t, u) { const f = u === "C" ? t * 9 / 5 + 32 : t; return f < 32 ? [120, 180, 255] : f < 60 ? [120, 230, 200] : f < 80 ? [255, 200, 0] : [255, 120, 40]; }
+function weatherCard(w) {
+  const now = new Date(), opt = BOARD_TZ ? { timeZone: BOARD_TZ } : {};
+  let hm, ap, date;
+  try {
+    [hm, ap] = now.toLocaleTimeString("en-US", { ...opt, hour: "numeric", minute: "2-digit" }).split(" ");
+    date = now.toLocaleDateString("en-US", { ...opt, weekday: "short", month: "short", day: "numeric" }).replace(",", "").toUpperCase();
+  } catch (e) { BOARD_TZ = undefined; return weatherCard(w); }
+  const cw = Math.max(tw(hm, 2) + 2 + tw(ap), tw(date));
+  let temp, hilo, ww = 0;
+  if (w) { temp = `${w.temp}°`; hilo = `H ${w.hi}  L ${w.lo}`; ww = Math.max(tw(temp, 2), tw(w.words || ""), tw(hilo)); }
+  const b = makeBuf(cw + (w ? 12 + ww : 0));
+  text(b, 0, 2, hm, C.W, 2); text(b, tw(hm, 2) + 2, 2, ap, C.DIM); text(b, 0, 22, date, C.DIM);
+  if (w) { const x = cw + 12; text(b, x, 2, temp, tempColor(w.temp, w.units), 2); text(b, x + tw(temp, 2) + 4, 2, w.units || "F", C.DIM);
+    text(b, x, 18, w.words || "", C.UP); text(b, x, 25, hilo, C.DIM); }
+  return b;
+}
+function idleCards(idle, logos) {
+  if (!idle) return [];
+  const out = (idle.next || []).map(g => nextCard(g, logos)).concat((idle.standings || []).map(g => standingsCard(g, logos)));
+  if (idle.weather || idle.clock) out.push(weatherCard(idle.weather));
+  return out;
+}
+function buildStrip(games, logos = true, idle = null) {
   if (games.length === 1 && "focus_team" in games[0]) return focusBuf(games[0], logos);
   const parts = []; let last = null;
   games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g, logos)); });
+  if (!games.some(g => g.state === "in")) parts.push(...idleCards(idle, logos));
   if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
   const total = parts.reduce((s, p) => s + p.w + 12, 0), b = makeBuf(total); let x = 0;
   parts.forEach(p => { for (let j = 0; j < 32; j++) b.px.set(p.px.subarray(j * p.w * 3, (j + 1) * p.w * 3), (j * total + x) * 3); x += p.w + 6; fill(b, x, 4, 1, 24, C.DIV); x += 6; });
@@ -196,10 +248,11 @@ function nightMode(settings) {
 class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
-  set(games) {
+  set(games, idle) {
+    if (idle !== undefined) this.idle = idle;
     this.games = games;
     this.focusGame = games.length === 1 && "focus_team" in games[0] ? games[0] : null;
-    this.setStrip(buildStrip(games, this.logos !== false));
+    this.setStrip(buildStrip(games, this.logos !== false, this.idle));
     if (!this.onLogo) { this.onLogo = () => { if (this.games && this.strip === this.gamesStrip) this.set(this.games); }; LOGO_LISTENERS.add(this.onLogo); }
     this.gamesStrip = this.strip;
   }
@@ -209,6 +262,8 @@ class LedPreview {
     this.raf = requestAnimationFrame(this.tick);
     if (ts - this.last < 25) return; this.last = ts;
     const { ctx } = this, k = this.bright;
+    const min = Math.floor(Date.now() / 60000);
+    if (this.idle && this.games && min !== this.lastMin && this.strip === this.gamesStrip) { this.lastMin = min; this.set(this.games); }
     let s = this.strip;
     if (this.focusGame && s === this.gamesStrip) s = focusBuf(this.focusGame, this.logos !== false, ts / 1000, this.show);
     if (this.blank) { s = makeBuf(192); this.alerts = []; }

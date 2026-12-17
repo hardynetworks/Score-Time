@@ -14,7 +14,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports"
@@ -274,6 +274,128 @@ def normalize_summary(league: str, raw: dict[str, Any], game: dict[str, Any]) ->
     return {"last_play": _last_play(sport, raw), "stats": stats, "winprob": winprob}
 
 
+# --------------------------------------------------------------------------- #
+# Between games: next game for a team, division standings
+# --------------------------------------------------------------------------- #
+def fetch_team_schedule_raw(league: str, team_id: str) -> dict[str, Any]:
+    return _get_json(f"{BASE}/{LEAGUES[league]['path']}/teams/{urllib.parse.quote(str(team_id))}/schedule")
+
+
+def fetch_standings_raw(league: str) -> dict[str, Any]:
+    # standings live under /apis/v2/, not /apis/site/v2/
+    return _get_json(f"https://site.api.espn.com/apis/v2/sports/{LEAGUES[league]['path']}/standings?level=3")
+
+
+def next_game(league: str, raw: dict[str, Any], team_id: str, teams: list[dict] | None = None,
+              now: datetime | None = None) -> dict[str, Any] | None:
+    """The team's next game that hasn't started, shaped like a scoreboard game (state 'pre')."""
+    now = now or datetime.now(timezone.utc)
+    by_id = {t["id"]: t for t in teams or []}
+    best = None
+    for ev in raw.get("events") or []:
+        comp = (ev.get("competitions") or [{}])[0]
+        if ((comp.get("status") or ev.get("status") or {}).get("type") or {}).get("state", "pre") != "pre":
+            continue
+        try:
+            start = datetime.fromisoformat(ev["date"].replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        if start < now - timedelta(hours=6) or (best and start >= best[0]):
+            continue
+        best = (start, ev, comp)
+    if not best:
+        return None
+    start, ev, comp = best
+    sides = {}
+    for c in comp.get("competitors") or []:
+        t = c.get("team") or {}
+        tid = str(t.get("id", ""))
+        known = by_id.get(tid, {})
+        logos = t.get("logos") or []
+        sides[c.get("homeAway", "home")] = {
+            "id": tid, "abbr": (t.get("abbreviation") or known.get("abbr") or "?")[:4].upper(),
+            "name": t.get("displayName") or known.get("name", ""), "short": t.get("shortDisplayName") or known.get("short", ""),
+            "logo": known.get("logo") or (logos[0]["href"] if logos else ""),
+            "color": known.get("color", "444444"), "alt_color": known.get("alt_color", "ffffff"),
+            "score": "", "record": "", "rank": None,
+        }
+    if "home" not in sides or "away" not in sides:
+        return None
+    time_valid = comp.get("timeValid", ev.get("timeValid", True)) is not False
+    bc = ", ".join((b.get("media") or {}).get("shortName", "") for b in comp.get("broadcasts") or [] if b.get("media"))
+    return {
+        "id": str(ev.get("id")), "league": league, "league_label": LEAGUES[league]["label"],
+        "sport": LEAGUES[league]["sport"], "state": "pre", "status": ["", ""], "detail": "",
+        "start": start.astimezone(timezone.utc).isoformat(), "time_valid": time_valid,
+        "name": ev.get("shortName", ""), "broadcast": bc, "home": sides["home"], "away": sides["away"],
+        "situation": {}, "for_team": str(team_id),
+    }
+
+
+def _stat_map(entry: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for st in entry.get("stats") or []:
+        out[st.get("name")] = st.get("value", st.get("displayValue"))
+        out[str(st.get("name")) + "!"] = st.get("displayValue")
+    return out
+
+
+def normalize_standings(league: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """[{name, teams: [{id, abbr, logo, record, extra}]}] per division/conference, best first."""
+    sport = LEAGUES[league]["sport"]
+    groups: list[dict] = []
+
+    def walk(n):
+        if (n.get("standings") or {}).get("entries"):
+            groups.append(n)
+        for ch in n.get("children") or []:
+            walk(ch)
+    walk(raw)
+    out = []
+    for g in groups:
+        name = g.get("shortName") or g.get("name") or ""
+        name = name.replace(" Division", "")
+        if sport == "soccer":
+            name = LEAGUES[league]["name"]
+        rows = []
+        for en in g["standings"]["entries"]:
+            t, st = en.get("team") or {}, _stat_map(en)
+            num = lambda k: float(st.get(k) or 0)
+            w, l = int(num("wins")), int(num("losses"))
+            if sport == "hockey":
+                rec, extra = f"{w}-{l}-{int(num('otLosses'))}", f"{int(num('points'))} PTS"
+                key = (-num("points"), -w)
+            elif sport == "soccer":
+                rec, extra = f"{w}-{int(num('ties'))}-{l}", f"{int(num('points'))} PTS"
+                key = (num("rank") or 99, -num("points"))
+            else:
+                ties = int(num("ties"))
+                rec = f"{w}-{l}" + (f"-{ties}" if ties else "")
+                gb = st.get("gamesBehind!") or ""
+                extra = "" if gb in ("", "-", "0", "0.0") else f"{gb} GB"
+                key = (-num("winPercent"), -w)
+            logos = t.get("logos") or []
+            rows.append({"id": str(t.get("id", "")), "abbr": (t.get("abbreviation") or "?")[:4].upper(),
+                         "logo": logos[0]["href"] if logos else "", "record": rec, "extra": extra, "_k": key})
+        rows.sort(key=lambda r: r["_k"])
+        for r in rows:
+            r.pop("_k")
+        out.append({"name": name.upper(), "teams": rows})
+    return out
+
+
+def standings_for_team(groups: list[dict], team_id: str, window: int = 5) -> dict[str, Any] | None:
+    """The team's group, trimmed to `window` teams around it (big conferences / league tables)."""
+    for g in groups:
+        ids = [t["id"] for t in g["teams"]]
+        if team_id in ids:
+            i = ids.index(team_id)
+            lo = max(0, min(i - window // 2, len(ids) - window))
+            teams = [{**t, "rank": lo + k + 1} for k, t in enumerate(g["teams"][lo:lo + window])]
+            return {"name": g["name"], "team_id": team_id, "teams": teams}
+    return None
+
+
 class ScoreCache:
     """Tiny TTL cache so N devices/users cost 1 ESPN request per league per TTL."""
 
@@ -282,6 +404,7 @@ class ScoreCache:
         self._scores: dict[str, tuple[float, float, list]] = {}
         self._teams: dict[str, tuple[float, list]] = {}
         self._summaries: dict[str, tuple[float, float, dict]] = {}
+        self._misc: dict[str, tuple[float, Any]] = {}
 
     def games(self, league: str, tz=None) -> list[dict[str, Any]]:
         now = time.time()
@@ -316,6 +439,27 @@ class ScoreCache:
             for k in sorted(self._summaries, key=lambda k: self._summaries[k][0])[:100]:
                 del self._summaries[k]
         return extras
+
+    def _ttl_get(self, key: str, ttl: float, make):
+        now = time.time()
+        hit = self._misc.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        try:
+            val = make()
+        except Exception:
+            if hit:
+                return hit[1]
+            raise
+        self._misc[key] = (now, val)
+        return val
+
+    def next_game(self, league: str, team_id: str) -> dict[str, Any] | None:
+        return self._ttl_get(f"next:{league}:{team_id}", 1800, lambda: next_game(
+            league, fetch_team_schedule_raw(league, team_id), team_id, self.teams(league)))
+
+    def standings(self, league: str) -> list[dict[str, Any]]:
+        return self._ttl_get(f"standings:{league}", 1800, lambda: normalize_standings(league, fetch_standings_raw(league)))
 
     def teams(self, league: str) -> list[dict[str, Any]]:
         now = time.time()

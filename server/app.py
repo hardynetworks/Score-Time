@@ -39,6 +39,7 @@ sys.path.insert(0, str(HERE.parent / "shared"))
 import demo_data  # noqa: E402
 import espn       # noqa: E402
 import logos as logos_mod  # noqa: E402
+import weather    # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
 DEMO = os.environ.get("SCORETIME_DEMO") == "1"
@@ -209,11 +210,54 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     if dev["user_id"] is None:
         return {"paired": False, "pair_code": dev["pair_code"], "has_claim": bool(dev["claim_hash"]),
                 "link_base": PUBLIC_URL + "/L/", "poll_seconds": 5}
-    sel = json.loads(dev["selection"])
+    sel, settings = json.loads(dev["selection"]), json.loads(dev["settings"])
     games = games_for_selection(sel)
     live = any(g["state"] == "in" for g in games)
-    return {"paired": True, "games": games, "settings": json.loads(dev["settings"]),
-            "poll_seconds": 15 if live else 30}
+    out = {"paired": True, "games": games, "settings": settings, "poll_seconds": 15 if live else 30}
+    if not live:
+        out["idle"] = idle_for(sel, settings, games)
+    return out
+
+
+def idle_for(sel: dict[str, Any], settings: dict[str, Any], games: list[dict] | None = None) -> dict[str, Any]:
+    """What the board shows between games: your teams' next games, their standings,
+    and the clock with local weather. Each part can be switched off in settings."""
+    followed: list[tuple[str, str]] = []
+    for lg, v in (sel.get("leagues") or {}).items():
+        if lg in espn.LEAGUES and v.get("mode") == "teams":
+            followed += [(lg, str(t)) for t in v.get("teams") or []]
+    f = sel.get("focus") or {}
+    if f.get("team_id") and f.get("league") in espn.LEAGUES:
+        followed.append((f["league"], str(f["team_id"])))
+    followed = list(dict.fromkeys(followed))[:8]
+    out: dict[str, Any] = {"next": [], "standings": [], "weather": None,
+                           "clock": settings.get("idle_weather", True) is not False}
+    shown = {g["id"] for g in games or []}
+    if settings.get("idle_next", True) is not False and not DEMO:
+        for lg, t in followed:
+            try:
+                g = cache.next_game(lg, t)
+            except Exception:
+                g = None
+            if g and g["id"] not in shown and all(g["id"] != x["id"] for x in out["next"]):
+                out["next"].append(g)
+        out["next"].sort(key=lambda g: g["start"])
+        out["next"] = out["next"][:4]
+    if settings.get("idle_standings", True) is not False and not DEMO:
+        for lg, t in followed:
+            try:
+                g = espn.standings_for_team(cache.standings(lg), t)
+            except Exception:
+                g = None
+            if g and all((lg, g["name"]) != (x["league"], x["name"]) for x in out["standings"]):
+                out["standings"].append({**g, "league": lg, "league_label": espn.LEAGUES[lg]["label"]})
+        out["standings"] = out["standings"][:4]
+    w = settings.get("weather") or {}
+    if settings.get("idle_weather", True) is not False and w.get("lat") is not None:
+        cur = weather.current(float(w["lat"]), float(w["lon"]), w.get("units", "F"))
+        if cur:
+            out["weather"] = {**cur, "place": w.get("place", "")}
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -501,6 +545,13 @@ class NightIn(BaseModel):
     brightness: int = Field(default=15, ge=1, le=100)
 
 
+class WeatherIn(BaseModel):
+    place: str = Field(default="", max_length=80)
+    lat: float | None = Field(default=None, ge=-90, le=90)     # None clears the location
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    units: str = Field(default="F", pattern=r"^[FC]$")
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
@@ -511,6 +562,10 @@ class SettingsIn(BaseModel):
     gm_play: bool | None = None        # game mode: last play ticker
     gm_stats: bool | None = None       # game mode: team stat rows
     gm_winprob: bool | None = None     # game mode: win probability bar
+    idle_next: bool | None = None      # between games: next game countdown
+    idle_standings: bool | None = None # between games: standings
+    idle_weather: bool | None = None   # between games: clock and weather
+    weather: WeatherIn | None = None
     night: NightIn | None = None
 
 
@@ -519,12 +574,15 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob"):
+        for k in ("brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob",
+                  "idle_next", "idle_standings", "idle_weather"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
         if body.night is not None:
             s["night"] = body.night.model_dump()
+        if body.weather is not None:
+            s["weather"] = body.weather.model_dump() if body.weather.lat is not None else {}
         c.execute("UPDATE devices SET settings=?, name=COALESCE(?, name) WHERE id=?",
                   (json.dumps(s), body.name, device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
@@ -537,6 +595,24 @@ def preview(device_id: str, uid: int = Depends(current_user)):
     with db() as c:
         row = _own_device(c, uid, device_id)
     return games_for_selection(json.loads(row["selection"]))
+
+
+@app.get("/api/me/devices/{device_id}/idle")
+def idle_preview(device_id: str, uid: int = Depends(current_user)):
+    """What the board shows between games (for the app's preview)."""
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+    sel = json.loads(row["selection"])
+    return idle_for(sel, json.loads(row["settings"]), games_for_selection(sel))
+
+
+@app.get("/api/geocode")
+def geocode(q: str, uid: int = Depends(current_user)):
+    """City or ZIP -> places, for the weather location setting."""
+    try:
+        return weather.geocode(q)
+    except Exception:
+        raise HTTPException(502, "Couldn't look up that place right now.")
 
 
 @app.delete("/api/me/devices/{device_id}")
