@@ -12,7 +12,7 @@ A DIY live sports scoreboard: a Raspberry Pi 4 drives three chained 64x32 P2.5 R
 | Folder | What it is |
 |---|---|
 | `device/` | Pi display service (`python -m scoretime`), with a terminal simulator and GIF export for testing without hardware |
-| `device/setup/` | Installer, Comitup Wi-Fi hotspot config, Wi-Fi reset script |
+| `device/setup/` | Pi installer and Wi-Fi reset script (the setup portal itself is `device/scoretime/setup_portal.py`) |
 | `server/` | Cloud API, device pairing, and the phone web app (`server/static/index.html`) |
 | `shared/` | ESPN client and normalizer, plus offline demo data, used by both sides |
 | `deploy/` | Sample nginx and Caddy configs for running the server on a subdomain |
@@ -39,14 +39,16 @@ Leave out `SCORETIME_DEMO=1` (and use `--source espn` on the device) for real li
 
 ## How setup works for an end user
 
-1. **First boot, no Wi-Fi known.** [Comitup](https://davesteele.github.io/comitup/) brings up an open hotspot named `ScoreTime-1234`, and the LEDs scroll "WIFI SETUP: JOIN 'ScoreTime-1234'".
-2. The user joins that network on their phone. A captive portal opens (or they go to `http://10.41.0.1`), where they pick their home Wi-Fi and enter its password. The Pi saves it with NetworkManager and reconnects. If it later can't reach any known network, the hotspot comes back on its own.
-3. **Online.** The board registers with the server and shows a 6-character code, such as `K7QAP4`.
-4. In the phone app, the user taps **Add a display** and types the code. The board is now linked to their account and starts showing the leagues, teams and pinned games they choose.
+1. **First boot, no Wi-Fi known.** The board starts a password-protected hotspot and shows `JOIN WIFI: SCORETIME-1234` and `PASSWORD: 48213907` on the LEDs. The password is unique to the board and only appears there.
+2. The user joins that network on their phone. A setup page opens automatically (or they go to `http://10.42.0.1`), where they pick their home Wi-Fi and type its password. If the password is wrong, the board says so and the hotspot comes back.
+3. **Online.** The board shows a **QR code** next to a 6-character code.
+4. Scanning the QR opens `scores.hardynetworks.net/L/<token>`. The user creates an account or logs in, and the board links to it automatically. They can also type the code under **Add a display**.
 
-To start over, run `sudo scoretime-wifi-reset` to forget Wi-Fi, or **Settings > Remove this display** in the app to get a new pair code.
+The Pi never sees the user's account password: the QR carries a one-time token, and the server only stores its SHA-256.
 
-An alternative to Comitup is [balena WiFi Connect](https://github.com/balena-os/wifi-connect), which works the same way (NetworkManager plus a captive portal). Comitup was picked because it installs from apt on Raspberry Pi OS and has a state-change hook the LED service uses.
+If the board later loses Wi-Fi for 90 seconds, the setup hotspot returns. To start over, run `sudo scoretime-wifi-reset` to forget Wi-Fi, or use **Settings > Remove this display** in the app, after which the board shows a new QR code.
+
+Preview the setup page on any computer with `cd device && python -m scoretime.setup_portal --dry-run`, then open http://localhost:8080. Any password starting with `wrong` simulates a failed join.
 
 ## Installing on the Pi
 
@@ -88,10 +90,16 @@ All ESPN-specific parsing lives in `shared/espn.py` (`normalize_scoreboard`). Sw
 
 Production runs at **https://scores.hardynetworks.net** on a shared Docker host behind NetBird's reverse proxy, with DNS on Cloudflare. Step-by-step instructions are in [`deploy/NETBIRD.md`](deploy/NETBIRD.md). The Pi installer and the device config use that URL by default.
 
-The backend is small (one Python process plus SQLite, roughly 60-100 MB of RAM), so it sits fine next to other services. `docker compose up -d --build` with `SCORETIME_BIND` / `SCORETIME_PORT` in `.env`. For other setups, `deploy/Caddyfile` and `deploy/nginx-scoretime.conf` are samples for a classic reverse proxy.
+The backend is small (one Python process plus SQLite, roughly 60-100 MB of RAM), so it sits fine next to other services. Install or update it with one command. It asks for the port, the listen address (it detects your NetBird IP) and the public URL:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hardynetworks/Score-Time/main/deploy/install-server.sh | sudo bash
+```
+
+Run it again to update, or add `--reconfigure` (`... | sudo bash -s -- --reconfigure`) to change the port. To test a branch before it's merged, put `SCORETIME_BRANCH=<branch>` after `sudo` and use that branch in the URL. A virtual LED board for testing without a Pi is at `/demo`. For other setups, `deploy/Caddyfile` and `deploy/nginx-scoretime.conf` are samples for a classic reverse proxy.
 
 ### Known gaps in this starter (next steps)
 
-- **Accounts are a placeholder.** The app creates an anonymous account per browser. Add real sign-in (Supabase Auth, Clerk, Auth0, or email magic links) by replacing `current_user` in `server/app.py`.
+- **Password reset needs email.** Accounts use email and password (scrypt-hashed, HttpOnly session cookie, login throttling), but there's no "forgot password" flow yet, because it needs an email provider (Postmark, Resend, SES or similar).
 - No team logos on the LEDs (colors and abbreviations only).
 - No over-the-air updates for the Pi yet. `git pull` and re-running the installer works for now.
