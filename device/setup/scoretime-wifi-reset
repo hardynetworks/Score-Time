@@ -4,5 +4,5 @@ set -e
 nmcli -t -f UUID,TYPE con show | awk -F: '$2=="802-11-wireless"{print $1}' | while read -r u; do
   nmcli con delete uuid "$u" || true
 done
-systemctl restart comitup
-echo "Wi-Fi forgotten. Look for the ScoreTime-XXXX network on your phone."
+systemctl restart scoretime-setup
+echo "Wi-Fi forgotten. The board will show its setup Wi-Fi name and password."

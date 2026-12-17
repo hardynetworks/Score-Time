@@ -105,3 +105,17 @@ def test_login_and_qr_link():
     phone.delete(f"/api/me/devices/{d['id']}")
     assert board.post("/api/device/claim-hash", headers=h,
                       json={"claim_hash": hashlib.sha256(b"NEWTOKEN1234").hexdigest()}).status_code == 200
+
+
+def test_pair_screen_qr_fits_32_rows():
+    m = render.qr_matrix("https://scores.hardynetworks.net/L/K7QAP4XM9TRW".upper())
+    assert m is not None and len(m) + 2 <= 32
+    img = render.pair_screen("https://scores.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
+    assert img.size == (192, 32)
+
+
+def test_setup_portal_pages():
+    from scoretime import setup_portal as sp
+    page = sp.portal_form([{"ssid": "Home <5G>", "signal": 70, "secure": True}], "bad")
+    assert "Home &lt;5G&gt;" in page and 'role="alert"' in page
+    assert "QR code" in sp.portal_connecting("Home")

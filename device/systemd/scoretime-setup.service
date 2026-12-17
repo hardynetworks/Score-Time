@@ -1,0 +1,16 @@
+[Unit]
+Description=Score Time Wi-Fi setup hotspot and captive portal
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/scoretime/device
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/scoretime/venv/bin/python -m scoretime.setup_portal
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Score Time cloud server - one-command install / update for a Docker VPS.
+#
+#   curl -fsSL https://raw.githubusercontent.com/hardynetworks/Score-Time/main/deploy/install-server.sh | sudo bash
+#
+# (Private repo? Clone it first, then: sudo bash deploy/install-server.sh)
+#
+# Asks for the port, the address to listen on (your NetBird IP) and the public
+# URL, then builds and starts the container. Run it again any time to update;
+# it keeps your answers in $DIR/.env. Add --reconfigure to be asked again.
+set -euo pipefail
+
+REPO="${SCORETIME_REPO:-https://github.com/hardynetworks/Score-Time.git}"
+BRANCH="${SCORETIME_BRANCH:-main}"
+DIR="${SCORETIME_DIR:-/opt/scoretime-server}"
+RECONF=0; [ "${1:-}" = "--reconfigure" ] && RECONF=1
+
+say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
+# Prompts read from the terminal even when this script is piped into bash.
+ask() { local q="$1" def="$2" a=""; { read -r -p "$q [$def]: " a </dev/tty; } 2>/dev/null || true; echo "${a:-$def}"; }
+
+[ "$(id -u)" -eq 0 ] || die "Run with sudo."
+command -v docker >/dev/null || die "Docker isn't installed. See https://docs.docker.com/engine/install/"
+docker compose version >/dev/null 2>&1 || die "The Docker Compose plugin is missing (docker compose)."
+command -v git >/dev/null || { say "Installing git"; (apt-get update -qq && apt-get install -y -qq git) || die "Install git first."; }
+
+# ---- code --------------------------------------------------------------------
+if [ -d "$DIR/.git" ]; then
+  say "Updating $DIR"
+  git -C "$DIR" fetch -q origin "$BRANCH" && git -C "$DIR" checkout -q "$BRANCH" && git -C "$DIR" reset -q --hard "origin/$BRANCH"
+else
+  say "Downloading Score Time to $DIR"
+  git clone -q --branch "$BRANCH" "$REPO" "$DIR"
+fi
+cd "$DIR"
+
+# ---- settings ----------------------------------------------------------------
+port_in_use() { ss -ltnH "( sport = :$1 )" 2>/dev/null | grep -q . ; }
+if [ ! -f .env ] || [ "$RECONF" = 1 ]; then
+  # shellcheck disable=SC1091
+  [ -f .env ] && . ./.env
+  NB_IP=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1 || true)
+  [ -z "$NB_IP" ] && command -v netbird >/dev/null && NB_IP=$(netbird status 2>/dev/null | awk -F'[: /]+' '/NetBird IP/{print $3}' || true)
+  echo
+  echo "Score Time setup"
+  echo "----------------"
+  tries=0
+  while :; do
+    tries=$((tries + 1)); [ "$tries" -le 5 ] || die "No usable port chosen. Set SCORETIME_PORT in $DIR/.env or rerun with --reconfigure."
+    PORT=$(ask "Port for Score Time on this server" "${SCORETIME_PORT:-8000}")
+    [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || { warn "Pick a number from 1024 to 65535."; continue; }
+    if port_in_use "$PORT" && ! docker compose ps -q 2>/dev/null | grep -q .; then warn "Port $PORT is already used by something else."; continue; fi
+    break
+  done
+  if [ -n "$NB_IP" ]; then
+    echo "Found this server's NetBird IP: $NB_IP (recommended, so only the NetBird proxy can reach the app)."
+  else
+    warn "No NetBird interface found. 127.0.0.1 only works with a proxy running on this same server."
+  fi
+  BIND=$(ask "Address to listen on" "${SCORETIME_BIND:-${NB_IP:-127.0.0.1}}")
+  [ "$BIND" = "0.0.0.0" ] && warn "0.0.0.0 publishes the app on every interface, including your public IP (Docker bypasses ufw)."
+  URL=$(ask "Public URL" "${SCORETIME_PUBLIC_URL:-https://scores.hardynetworks.net}")
+  cat > .env <<ENV
+SCORETIME_BIND=$BIND
+SCORETIME_PORT=$PORT
+SCORETIME_PUBLIC_URL=${URL%/}
+ENV
+  chmod 600 .env
+  say "Saved settings to $DIR/.env"
+
+  # Docker must start after NetBird, or binding to the NetBird IP fails at boot.
+  if [ "$BIND" = "$NB_IP" ] && systemctl list-unit-files netbird.service >/dev/null 2>&1 \
+     && [ ! -f /etc/systemd/system/docker.service.d/after-netbird.conf ]; then
+    if [ "$(ask "Start Docker after NetBird at boot? (y/n)" "y")" = "y" ]; then
+      mkdir -p /etc/systemd/system/docker.service.d
+      printf '[Unit]\nAfter=netbird.service\nWants=netbird.service\n' > /etc/systemd/system/docker.service.d/after-netbird.conf
+      systemctl daemon-reload
+      say "Docker now waits for NetBird at boot (doesn't restart your other containers now)."
+    fi
+  fi
+fi
+# shellcheck disable=SC1091
+. ./.env
+
+# ---- build & start -----------------------------------------------------------
+say "Building and starting the container"
+docker compose up -d --build
+say "Waiting for it to answer"
+for _ in $(seq 1 30); do
+  if curl -fsS "http://$SCORETIME_BIND:$SCORETIME_PORT/healthz" >/dev/null 2>&1; then OK=1; break; fi
+  sleep 2
+done
+[ "${OK:-0}" = 1 ] || { docker compose logs --tail 40; die "It didn't start. Logs are above."; }
+
+cat <<DONE
+
+  Score Time is running on http://$SCORETIME_BIND:$SCORETIME_PORT
+
+  Next, in NetBird (Networking > Reverse Proxy > Services > Add Service):
+    Domain  ${SCORETIME_PUBLIC_URL#https://}
+    Target  this server (peer), HTTP, port $SCORETIME_PORT
+    Auth    off (the boards can't log in through SSO)
+  Cloudflare: keep the DNS record grey-cloud (DNS only).
+
+  Then open $SCORETIME_PUBLIC_URL        (phone app)
+            $SCORETIME_PUBLIC_URL/demo   (virtual LED board)
+
+  Update later:   sudo bash $DIR/deploy/install-server.sh
+  Change port:    sudo bash $DIR/deploy/install-server.sh --reconfigure
+  Logs:           cd $DIR && docker compose logs -f
+DONE

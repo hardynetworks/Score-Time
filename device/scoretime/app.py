@@ -11,10 +11,12 @@ A data thread fetches games; the render loop scrolls them at a fixed FPS.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import platform
+import secrets
 import threading
 import time
 import urllib.request
@@ -68,6 +70,17 @@ def load_config(path: str | None) -> dict[str, Any]:
     return cfg
 
 
+TOKEN_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"
+
+
+def new_claim_token() -> str:
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(12))
+
+
+def sha256(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
 def hardware_id() -> str:
     """Stable per-board id (Pi CPU serial), falls back to MAC."""
     try:
@@ -88,6 +101,7 @@ class State:
         self.games: list[dict] = []
         self.mode = "loading"            # loading | games | pair | wifi_setup | error
         self.pair_code = ""
+        self.link_url = ""
         self.message = ""
         self.settings: dict[str, Any] = {"brightness": None, "speed": 1, "timezone": None}
         self.version = 0                 # bumps whenever the strip must be rebuilt
@@ -120,13 +134,18 @@ class CloudSource:
         self.creds_path = Path(cfg["state_file"])
         self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
 
-    def _register(self):
-        r = _http_json(f"{self.server}/api/device/register", "POST",
-                       {"hardware_id": hardware_id(), "model": platform.machine()})
-        self.creds = {"device_id": r["device_id"], "device_secret": r["device_secret"]}
+    def _save(self):
         self.creds_path.parent.mkdir(parents=True, exist_ok=True)
         self.creds_path.write_text(json.dumps(self.creds))
         os.chmod(self.creds_path, 0o600)
+
+    def _register(self):
+        # The claim token is what the QR code carries; the server only ever gets its hash.
+        token = new_claim_token()
+        r = _http_json(f"{self.server}/api/device/register", "POST",
+                       {"hardware_id": hardware_id(), "model": platform.machine(), "claim_hash": sha256(token)})
+        self.creds = {"device_id": r["device_id"], "device_secret": r["device_secret"], "claim_token": token}
+        self._save()
 
     def poll(self) -> float:
         if not self.creds:
@@ -140,7 +159,14 @@ class CloudSource:
                 return 1
             raise
         if not feed.get("paired"):
-            self.state.update(mode="pair", pair_code=feed.get("pair_code", ""))
+            if not feed.get("has_claim") or not self.creds.get("claim_token"):
+                # e.g. removed from an account: make a fresh QR token
+                self.creds["claim_token"] = new_claim_token()
+                _http_json(f"{self.server}/api/device/claim-hash", "POST", {"claim_hash": sha256(self.creds["claim_token"])},
+                           headers={"X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]})
+                self._save()
+            link = (feed.get("link_base") or self.server + "/L/") + self.creds["claim_token"]
+            self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
             self.state.update(mode="games", games=feed.get("games", []),
                               settings=feed.get("settings", self.state.settings))
@@ -185,13 +211,13 @@ def data_loop(source, state: State, stop: threading.Event):
         stop.wait(wait)
 
 
-def read_wifi_state(path: str) -> tuple[str, str]:
-    """Written by setup/comitup-callback.sh: '<STATE> <ap-name>'."""
+def read_wifi_state(path: str) -> tuple[str, str, str, str]:
+    """Written by setup_portal.py: '<STATE> [ssid] [hotspot password] [note]'."""
     try:
-        parts = Path(path).read_text().split()
-        return parts[0], (parts[1] if len(parts) > 1 else "")
+        parts = Path(path).read_text().split() + ["", "", ""]
+        return parts[0], parts[1], parts[2], parts[3]
     except (OSError, IndexError):
-        return "CONNECTED", ""
+        return "CONNECTED", "", "", ""
 
 
 # --------------------------------------------------------------------------- #
@@ -241,19 +267,19 @@ def build_frame_source(state: State, cfg, width: int):
             return datetime.now().astimezone().tzinfo
 
     def next_frame() -> Image.Image:
-        wifi, ap = read_wifi_state(cfg["wifi_state_file"])
+        wifi, ap, psk, note = read_wifi_state(cfg["wifi_state_file"])
         step = max(1, int(state.settings.get("speed") or cfg["scroll_px_per_frame"]))
         if wifi == "HOTSPOT":
-            strip = render.text_strip(f"WIFI SETUP: JOIN '{ap}' ON YOUR PHONE",
-                                      "A SETUP PAGE WILL OPEN. PICK YOUR HOME WIFI.      ")
-            scroller.set_strip(strip, ("wifi", ap))
-            return scroller.frame(step)
+            if note == "RETRY" and int(time.time()) % 8 < 3:
+                return render.message_screen("COULDN'T JOIN YOUR WIFI", "JOIN SETUP WIFI AND TRY AGAIN", color=render.RED)
+            return render.message_screen(f"JOIN WIFI: {ap}", f"PASSWORD: {psk}")
         if wifi == "CONNECTING":
-            return render.message_screen("CONNECTING TO WIFI...", ap)
+            return render.message_screen("CONNECTING TO WIFI...", ap.replace("_", " "))
         with state.lock:
             mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
+            link = state.link_url
         if mode == "pair":
-            return render.message_screen("ENTER THIS CODE IN THE APP", big=code)
+            return render.pair_screen(link, code)
         if mode == "loading":
             return render.message_screen("SCORE TIME", "LOADING SCORES...")
         if mode == "error" and not games:
