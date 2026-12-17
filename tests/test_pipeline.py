@@ -163,3 +163,98 @@ def test_settings_alerts_and_night_validation():
     assert r["settings"]["alerts"] is False and r["settings"]["night"]["mode"] == "blank"
     s = c.get("/api/device/feed", headers=h).json()["settings"]
     assert s["night"]["end"] == "06:15"
+
+
+def _fake_logo_png() -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    im = Image.new("RGBA", (500, 500), (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse((100, 150, 400, 350), fill=(255, 40, 40, 255))  # wide red oval
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_led_logo_trims_and_fits():
+    import logos
+    img = logos.led_logo(_fake_logo_png(), 15)
+    assert img.size == (15, 15) and img.mode == "RGB"
+    # trimmed oval fills the width; top/bottom rows stay black
+    assert img.getpixel((7, 7))[0] > 200 and img.getpixel((7, 0)) == (0, 0, 0)
+    assert logos.candidate_urls("https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/kc.png")[0].endswith("/500-dark/scoreboard/kc.png")
+
+
+def test_game_card_draws_logos(monkeypatch):
+    import logos
+    monkeypatch.setattr(logos, "download", lambda url, timeout=10.0: _fake_logo_png())
+    cache = logos.LogoCache()
+    tz = datetime.now().astimezone().tzinfo
+    g = _games("nfl")[0]
+    g["away"]["logo"] = g["home"]["logo"] = "https://a.espncdn.com/i/teamlogos/nfl/500/x.png"
+    plain = render.game_card(g, tz)
+    assert cache.get(g["away"]["logo"], render.LOGO, wait=True) is not None
+    card = render.game_card(g, tz, cache.get)
+    assert card.width == plain.width + render.LOGO + 1
+    assert card.getpixel((7, 1 + 7))[0] > 200 and card.getpixel((7, 17 + 7))[0] > 200
+    # only the CDN is allowed (the server endpoint proxies these URLs)
+    assert cache.get("http://evil.example/x.png", 15) is None
+
+
+def test_logo_endpoint_and_setting(monkeypatch):
+    from fastapi.testclient import TestClient
+    import logos
+    import app as server
+    monkeypatch.setattr(logos, "download", lambda url, timeout=10.0: _fake_logo_png())
+    c = TestClient(server.app)
+    assert c.get("/api/logo", params={"u": "http://169.254.169.254/x", "s": 15}).status_code == 400
+    r = c.get("/api/logo", params={"u": "https://a.espncdn.com/i/teamlogos/nba/500/bos.png", "s": 15})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-l"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "logo@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    assert c.put(f"/api/me/devices/{d['id']}/settings", json={"logos": False}).json()["settings"]["logos"] is False
+
+
+def test_game_mode_focus():
+    tz = datetime.now().astimezone().tzinfo
+    games = _games("nfl")
+    g = games[0]
+    sel = {"leagues": {"nba": {"mode": "all"}},
+           "focus": {"league": "nfl", "game_id": g["id"], "team_id": g["home"]["id"]}}
+    out = espn.select_games({"nfl": games, "nba": _games("nba")}, sel)
+    assert len(out) == 1 and out[0]["id"] == g["id"]
+    assert out[0]["alert_teams"] == [g["home"]["id"]] and out[0]["focus_team"] == g["home"]["id"]
+    img = render.focus_screen(out[0], tz)
+    assert img.size == (192, 32)
+    # a game that's gone from the scoreboard falls back to the normal selection
+    sel["focus"]["game_id"] = "gone"
+    assert {x["league"] for x in espn.select_games({"nfl": games, "nba": _games("nba")}, sel)} == {"nba"}
+    # only the followed team's score flashes
+    from scoretime import alerts
+    _, snap = alerts.detect({}, out)
+    bumped = {**out[0], "state": "in", "away": {**out[0]["away"], "score": str(int(out[0]["away"]["score"] or 0) + 7)},
+              "home": {**out[0]["home"], "score": str(int(out[0]["home"]["score"] or 0) + 7)}}
+    prev = {out[0]["id"]: (int(out[0]["away"]["score"] or 0), int(out[0]["home"]["score"] or 0))}
+    found, _ = alerts.detect(prev, [bumped])
+    assert [a["team"]["id"] for a in found] == [g["home"]["id"]]
+
+
+def test_game_mode_api():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-f"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "focus@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    g = server.league_games("nba")[0]
+    r = c.put(f"/api/me/devices/{d['id']}/selection",
+              json={"focus": {"league": "nba", "game_id": g["id"], "team_id": g["away"]["id"], "label": "x"}})
+    assert r.status_code == 200 and r.json()["focus"]["game_id"] == g["id"]
+    feed = c.get("/api/device/feed", headers=h).json()
+    assert [x["id"] for x in feed["games"]] == [g["id"]] and feed["games"][0]["focus_team"] == g["away"]["id"]
+    bad = c.put(f"/api/me/devices/{d['id']}/selection", json={"focus": {"league": "nba", "game_id": "../x"}})
+    assert bad.status_code == 422

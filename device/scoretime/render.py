@@ -91,8 +91,14 @@ def _draw_bases(img: Image.Image, x: int, y: int, sit: dict[str, Any]) -> int:
     return 21
 
 
-def game_card(game: dict[str, Any], tz) -> Image.Image:
+LOGO = 15  # logo square, same height as a team row
+
+
+def game_card(game: dict[str, Any], tz, logos=None) -> Image.Image:
+    """logos: optional callable(url, size) -> Image | None. When given, each team
+    row starts with its logo (blank until it has downloaded)."""
     away, home = game["away"], game["home"]
+    lw = LOGO + 1 if logos else 0
     s_a, s_h = str(away.get("score") or ""), str(home.get("score") or "")
     show_scores = game["state"] != "pre"
     score_w = max(text_width(s_a, 2), text_width(s_h, 2), 12) if show_scores else 0
@@ -102,7 +108,7 @@ def game_card(game: dict[str, Any], tz) -> Image.Image:
     status_w = max(text_width(l1), text_width(l2), 21 if bases else 0)
 
     pos_w = 4 if game["sport"] == "football" else 0
-    width = BOX_W + pos_w + (3 + score_w if show_scores else 0) + 5 + status_w + 2
+    width = lw + BOX_W + pos_w + (3 + score_w if show_scores else 0) + 5 + status_w + 2
     img = Image.new("RGB", (width, 32), BLACK)
 
     leader = None
@@ -110,12 +116,16 @@ def game_card(game: dict[str, Any], tz) -> Image.Image:
         leader = "away" if int(s_a) > int(s_h) else "home"
 
     for side, team, y in (("away", away, 1), ("home", home, 17)):
+        if logos:
+            logo = logos(team.get("logo") or "", LOGO)
+            if logo is not None:
+                img.paste(logo, (0, y))
         color = led_safe(hex_rgb(team["color"]))
-        _fill(img, 0, y, BOX_W, ROW_H, color)
+        _fill(img, lw, y, BOX_W, ROW_H, color)
         abbr = team["abbr"][:4]
         tw = text_width(abbr)
-        draw_text(img, (BOX_W - tw) // 2 + (BOX_W - tw) % 2, y + (ROW_H - FH) // 2, abbr, text_on(color))
-        x = BOX_W
+        draw_text(img, lw + (BOX_W - tw) // 2 + (BOX_W - tw) % 2, y + (ROW_H - FH) // 2, abbr, text_on(color))
+        x = lw + BOX_W
         if pos_w:
             if sit.get("possession") and sit["possession"] == team["id"]:
                 ball = RED if sit.get("redzone") else (200, 120, 40)
@@ -138,6 +148,51 @@ def game_card(game: dict[str, Any], tz) -> Image.Image:
     return img
 
 
+FOCUS_LOGO = 30
+
+
+def focus_screen(game: dict[str, Any], tz, logos=None, width: int = 192) -> Image.Image:
+    """Game mode: one game held still. Big logos at both ends, big scores, status
+    in the middle; a bar under the team you're following."""
+    img = Image.new("RGB", (width, 32), BLACK)
+    away, home = game["away"], game["home"]
+    show_scores = game["state"] != "pre"
+    s_a, s_h = str(away.get("score") or ""), str(home.get("score") or "")
+    leader = None
+    if show_scores and s_a.isdigit() and s_h.isdigit() and s_a != s_h:
+        leader = "away" if int(s_a) > int(s_h) else "home"
+    L = FOCUS_LOGO
+    for side, team, x in (("away", away, 1), ("home", home, width - L - 1)):
+        logo = logos(team.get("logo") or "", L) if logos else None
+        color = led_safe(hex_rgb(team["color"]))
+        if logo is not None:
+            img.paste(logo, (x, 0))
+        else:
+            _fill(img, x, 0, L, L, color)
+            ab = team["abbr"][:4]
+            draw_text(img, x + (L - text_width(ab)) // 2, (L - FH) // 2, ab, text_on(color))
+        if game.get("focus_team") and game["focus_team"] == team["id"]:
+            _fill(img, x + 3, 31, L - 6, 1, led_safe(hex_rgb(team["color"]), 160))
+    left, right = L + 4, width - L - 4            # inner area
+    draw_text(img, left, 1, away["abbr"][:4], WHITE)
+    draw_text(img, right - text_width(home["abbr"][:4]), 1, home["abbr"][:4], WHITE)
+    if show_scores:
+        draw_text(img, left, 12, s_a, team_score_color(game, "away", leader), scale=2)
+        draw_text(img, right - text_width(s_h, 2), 12, s_h, team_score_color(game, "home", leader), scale=2)
+    sit = game.get("situation") or {}
+    if game["sport"] == "football" and sit.get("possession") in (away["id"], home["id"]):
+        ball = RED if sit.get("redzone") else (200, 120, 40)
+        if sit["possession"] == away["id"]:
+            _fill(img, left + text_width(s_a, 2) + 2, 17, 2, 3, ball)
+        else:
+            _fill(img, right - text_width(s_h, 2) - 4, 17, 2, 3, ball)
+    l1, l2, scol = _status_lines(game, tz)
+    cx = width // 2
+    draw_text(img, cx - text_width(l1) // 2, 9, l1, scol)
+    draw_text(img, cx - text_width(l2) // 2, 19, l2, scol)
+    return img
+
+
 def team_score_color(game, side, leader):
     if game["state"] == "post":
         return WHITE if leader in (None, side) else DIM
@@ -152,7 +207,7 @@ def league_card(label: str, color_hex: str) -> Image.Image:
     return img
 
 
-def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str]) -> Image.Image:
+def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None) -> Image.Image:
     """Concatenate cards (with league headers) into one wide image."""
     parts: list[Image.Image] = []
     last_league = None
@@ -160,7 +215,7 @@ def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str]) 
         if g["league"] != last_league:
             parts.append(league_card(g["league_label"], league_colors.get(g["league"], "444444")))
             last_league = g["league"]
-        parts.append(game_card(g, tz))
+        parts.append(game_card(g, tz, logos))
     if not parts:
         return Image.new("RGB", (1, 32), BLACK)
     total = sum(p.width for p in parts) + CARD_GAP * 2 * len(parts)

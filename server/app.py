@@ -16,6 +16,7 @@ The board only ever sends the SHA-256 of that token, and never sees a password.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -37,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "shared"))
 import demo_data  # noqa: E402
 import espn       # noqa: E402
+import logos as logos_mod  # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
 DEMO = os.environ.get("SCORETIME_DEMO") == "1"
@@ -113,6 +115,8 @@ def games_for_selection(sel: dict[str, Any]) -> list[dict[str, Any]]:
     pinned = set(sel.get("pinned", []))
     # a pinned game can be from a league that is otherwise "off"
     leagues |= {p.split(":")[0] for p in sel.get("pinned_leagues", [])}
+    if (sel.get("focus") or {}).get("league"):
+        leagues.add(sel["focus"]["league"])
     all_games: dict[str, list] = {}
     for lg in leagues:
         if lg not in espn.LEAGUES:
@@ -363,6 +367,23 @@ def teams(league: str):
         raise _provider_error(e)
 
 
+LOGOS = logos_mod.LogoCache(Path(os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))).parent / "logos")
+
+
+@app.get("/api/logo")
+def logo(u: str, s: int = 15):
+    """A team logo shrunk for the LED preview (same pixels the Pi draws)."""
+    if s not in (15, 30) or not u.startswith(logos_mod.ALLOWED_PREFIX) or len(u) > 300:
+        raise HTTPException(400, "bad logo request")
+    img = LOGOS.get(u, s, wait=True)
+    if img is None:
+        raise HTTPException(404, "logo not available")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
 class ClaimIn(BaseModel):
     code: str = Field(min_length=4, max_length=12)
     name: str = Field(default="My Score Time", max_length=40)
@@ -424,11 +445,19 @@ def link(body: LinkIn, request: Request, uid: int = Depends(current_user)):
     return _device_out(row)
 
 
+class FocusIn(BaseModel):
+    league: str = Field(max_length=10)
+    game_id: str = Field(max_length=20, pattern=r"^[0-9A-Za-z_-]+$")
+    team_id: str = Field(default="", max_length=20)
+    label: str = Field(default="", max_length=60)
+
+
 class SelectionIn(BaseModel):
     leagues: dict[str, dict[str, Any]] = {}
     pinned: list[str] = []
     pinned_leagues: list[str] = []     # "nfl:401671801" so the server knows where to look
     hide_final: bool = False
+    focus: FocusIn | None = None       # game mode: hold one game on the board
 
 
 @app.put("/api/me/devices/{device_id}/selection")
@@ -438,6 +467,8 @@ def set_selection(device_id: str, body: SelectionIn, uid: int = Depends(current_
              for k, v in body.leagues.items() if k in espn.LEAGUES}
     sel = {"leagues": clean, "pinned": body.pinned[:50], "pinned_leagues": body.pinned_leagues[:50],
            "hide_final": body.hide_final}
+    if body.focus and body.focus.league in espn.LEAGUES:
+        sel["focus"] = body.focus.model_dump()
     with db() as c:
         _own_device(c, uid, device_id)
         c.execute("UPDATE devices SET selection=? WHERE id=?", (json.dumps(sel), device_id))
@@ -460,6 +491,7 @@ class SettingsIn(BaseModel):
     speed: int | None = Field(default=None, ge=1, le=4)
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
+    logos: bool | None = None
     night: NightIn | None = None
 
 
@@ -468,7 +500,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone", "alerts"):
+        for k in ("brightness", "speed", "timezone", "alerts", "logos"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v

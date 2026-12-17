@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 import demo_data  # from shared/
 import espn       # from shared/
+import logos as logos_mod  # from shared/
 from PIL import Image
 
 from . import alerts as alerts_mod
@@ -195,6 +196,9 @@ class LocalSource:
     def poll(self) -> float:
         sel = self.cfg["selection"]
         leagues = [k for k, v in sel.get("leagues", {}).items() if v.get("mode", "off") != "off"]
+        fl = (sel.get("focus") or {}).get("league")
+        if fl in espn.LEAGUES and fl not in leagues:
+            leagues.append(fl)
         all_games = {}
         for lg in leagues:
             try:
@@ -297,6 +301,8 @@ def effective_brightness(settings: dict, now: datetime) -> int:
 def build_frame_source(state: State, cfg, width: int):
     scroller = Scroller(width)
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
+    logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
+    focus_cache: dict[str, Any] = {}
 
     def tz():
         name = state.settings.get("timezone") or cfg.get("timezone")
@@ -326,7 +332,7 @@ def build_frame_source(state: State, cfg, width: int):
         if alert is not None:
             started = alert.setdefault("_t0", time.time())
             t = time.time() - started
-            if t < alerts_mod.ALERT_SECONDS:
+            if t < alert.get("seconds", alerts_mod.ALERT_SECONDS):
                 return render.alert_frame(alert, t, tz())
             with state.lock:
                 state.alert_queue.pop(0)
@@ -340,8 +346,18 @@ def build_frame_source(state: State, cfg, width: int):
             minute = int(time.time() // 60)
             scroller.set_strip(render.clock_screen(tz(), width=width), ("clock", minute))
             return scroller.frame(step)
+        show_logos = state.settings.get("logos", True) is not False
+        if len(games) == 1 and "focus_team" in games[0]:
+            # game mode: hold the one game still (alerts above still flash over it)
+            key = (version, int(time.time() // 60), show_logos, logo_cache.version)
+            if focus_cache.get("key") != key:
+                focus_cache["key"] = key
+                focus_cache["img"] = render.focus_screen(games[0], tz(), logo_cache.get if show_logos else None, width)
+            return focus_cache["img"]
         # rebuild when data changes, and once a minute so pre-game times stay right
-        scroller.set_strip(render.build_strip(games, tz(), league_colors), (version, int(time.time() // 60)))
+        show_logos = state.settings.get("logos", True) is not False
+        scroller.set_strip(render.build_strip(games, tz(), league_colors, logo_cache.get if show_logos else None),
+                           (version, int(time.time() // 60), show_logos, logo_cache.version))
         return scroller.frame(step)
 
     return next_frame
