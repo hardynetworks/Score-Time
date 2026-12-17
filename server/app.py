@@ -41,6 +41,7 @@ sys.path.insert(0, str(HERE.parent / "shared"))
 import demo_data  # noqa: E402
 import espn       # noqa: E402
 import logos as logos_mod  # noqa: E402
+import markets as markets_mod  # noqa: E402
 import weather    # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
@@ -218,7 +219,8 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     msgs = active_messages(settings)
     settings = {k: v for k, v in settings.items() if k != "messages"}
     out = {"paired": True, "games": games, "settings": settings, "messages": msgs,
-           "players": player_cards(sel, settings), "poll_seconds": 15 if live else 30}
+           "players": player_cards(sel, settings), "ticker": ticker_for(settings, live),
+           "poll_seconds": 15 if live else 30}
     if any(not m["repeat"] for m in msgs):
         out["poll_seconds"] = 5          # a "show now" message should appear quickly
     if not live:
@@ -227,6 +229,20 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
 
 
 MAX_PLAYERS = 6
+MARKETS = markets_mod.Markets()
+MAX_TICKER = 12
+
+
+def ticker_for(settings: dict[str, Any], live: bool) -> list[dict[str, Any]]:
+    """Stock and crypto quotes, between games only unless the board is set to 'always'."""
+    t = settings.get("ticker") or {}
+    items = (t.get("items") or [])[:MAX_TICKER]
+    if not items or DEMO or (live and t.get("when", "idle") != "always"):
+        return []
+    try:
+        return MARKETS.quotes(items)
+    except Exception:
+        return []
 
 
 def _board_tz(settings: dict[str, Any]):
@@ -622,6 +638,18 @@ class WeatherIn(BaseModel):
     units: str = Field(default="F", pattern=r"^[FC]$")
 
 
+class TickerItem(BaseModel):
+    kind: str = Field(pattern=r"^(stock|crypto)$")
+    id: str = Field(max_length=60, pattern=r"^[A-Za-z0-9^.=-]+$")
+    symbol: str = Field(default="", max_length=15)
+    name: str = Field(default="", max_length=80)
+
+
+class TickerIn(BaseModel):
+    items: list[TickerItem] = Field(default=[], max_length=MAX_TICKER)
+    when: str = Field(default="idle", pattern=r"^(idle|always)$")
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
@@ -636,6 +664,7 @@ class SettingsIn(BaseModel):
     idle_standings: bool | None = None # between games: standings
     idle_weather: bool | None = None   # between games: clock and weather
     weather: WeatherIn | None = None
+    ticker: TickerIn | None = None
     night: NightIn | None = None
 
 
@@ -653,6 +682,10 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
             s["night"] = body.night.model_dump()
         if body.weather is not None:
             s["weather"] = body.weather.model_dump() if body.weather.lat is not None else {}
+        if body.ticker is not None:
+            t = body.ticker.model_dump()
+            t["items"] = list({(i["kind"], i["id"]): i for i in t["items"]}.values())
+            s["ticker"] = t
         c.execute("UPDATE devices SET settings=?, name=COALESCE(?, name) WHERE id=?",
                   (json.dumps(s), body.name, device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
@@ -756,6 +789,21 @@ def players_preview(device_id: str, uid: int = Depends(current_user)):
     with db() as c:
         row = _own_device(c, uid, device_id)
     return player_cards(json.loads(row["selection"]), json.loads(row["settings"]))
+
+
+@app.get("/api/markets/search")
+def markets_search(q: str, uid: int = Depends(current_user)):
+    """Stocks, ETFs, indexes and coins matching a name or symbol (for the ticker setting)."""
+    if DEMO:
+        return []
+    return MARKETS.search(q)
+
+
+@app.get("/api/me/devices/{device_id}/ticker")
+def ticker_preview(device_id: str, uid: int = Depends(current_user)):
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+    return ticker_for(json.loads(row["settings"]), False)
 
 
 @app.get("/api/geocode")

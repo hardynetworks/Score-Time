@@ -118,7 +118,8 @@
         const idle = feed.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
         const msgs = feed.messages || [], kept = msgs.filter(m => m.repeat);
         msgs.filter(m => !m.repeat && !shownMsgs.has(m.id)).slice(0, 3).forEach(m => { shownMsgs.add(m.id); preview.alerts.push(msgAlert(m)); });
-        if (games.length || idleOn || kept.length || (feed.players || []).length) preview.set(games, idle, kept, feed.players || []); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
+        preview.tickerAlways = true;   // the server already applied the board's "between games" rule
+        if (games.length || idleOn || kept.length || (feed.players || []).length || (feed.ticker || []).length) preview.set(games, idle, kept, feed.players || [], feed.ticker || []); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
         const live = games.filter(g => g.state === "in").length;
         $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
         status(true, "Live data");
