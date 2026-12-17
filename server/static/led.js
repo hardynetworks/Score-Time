@@ -1,0 +1,127 @@
+/* Score Time LED renderer for the browser.
+ * Same layout as device/scoretime/render.py, drawn on a 192x32 canvas.
+ * Used by the phone app preview (index.html) and the virtual board (demo.html). */
+var FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
+var LEAGUE_COLORS = {};
+function hexRgb(h) { h = (h || "444444").replace("#", ""); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+function ledSafe(c, min = 90) { const p = Math.max(...c); if (p >= min) return c; if (!p) return [60, 60, 60]; return c.map(v => Math.min(255, Math.round(v * min / p))); }
+function tw(t, s = 1) { let w = 0; for (const ch of String(t).toUpperCase()) w += ((FONT[ch] || FONT["?"])[0].length + 1) * s; return Math.max(0, w - s); }
+function makeBuf(w) { return { w, h: 32, px: new Uint8ClampedArray(w * 32 * 3) }; }
+function fill(b, x, y, w, h, c) { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (i >= 0 && i < b.w && j >= 0 && j < 32) { const o = (j * b.w + i) * 3; b.px[o] = c[0]; b.px[o + 1] = c[1]; b.px[o + 2] = c[2]; } }
+function text(b, x, y, t, c, s = 1) {
+  for (const ch of String(t).toUpperCase()) { const g = FONT[ch] || FONT["?"];
+    g.forEach((row, r) => [...row].forEach((bit, k) => { if (bit === "1") fill(b, x + k * s, y + r * s, s, s, c); }));
+    x += (g[0].length + 1) * s; }
+}
+const C = { W: [255, 255, 255], DIM: [110, 110, 110], LIVE: [255, 200, 0], FIN: [170, 170, 170], UP: [0, 190, 255], RED: [255, 40, 40], DIV: [40, 40, 40] };
+function preStatus(g) { const d = new Date(g.start); const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, " $1M").split(" ");
+  if (d.toDateString() === new Date().toDateString()) return [t[0], t[1] || ""];
+  return [d.toLocaleDateString([], { weekday: "short" }).toUpperCase(), t[0] + (t[1] || "")[0]]; }
+function gameCard(g) {
+  const BOX = 27, sa = String(g.away.score || ""), sh = String(g.home.score || ""), showS = g.state !== "pre";
+  const sw = showS ? Math.max(tw(sa, 2), tw(sh, 2), 12) : 0;
+  let [l1, l2] = g.state === "pre" ? preStatus(g) : g.status; const col = g.state === "pre" ? C.UP : g.state === "post" ? C.FIN : C.LIVE;
+  const bases = g.sport === "baseball" && g.state === "in";
+  const stw = Math.max(tw(l1), tw(l2), bases ? 21 : 0), posw = g.sport === "football" ? 4 : 0;
+  const w = BOX + posw + (showS ? 3 + sw : 0) + 5 + stw + 2, b = makeBuf(w);
+  let leader = null; if (showS && /^\d+$/.test(sa) && /^\d+$/.test(sh) && sa !== sh) leader = +sa > +sh ? "away" : "home";
+  [["away", g.away, 1], ["home", g.home, 17]].forEach(([side, t, y]) => {
+    const tc = ledSafe(hexRgb(t.color)); fill(b, 0, y, BOX, 15, tc); const a = t.abbr.slice(0, 4), aw = tw(a);
+    text(b, Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, (0.299 * tc[0] + 0.587 * tc[1] + 0.114 * tc[2]) > 150 ? [0, 0, 0] : C.W); let x = BOX;
+    if (posw) { if (g.situation.possession === t.id) fill(b, x + 1, y + 6, 2, 3, g.situation.redzone ? C.RED : [200, 120, 40]); x += posw; }
+    if (showS) { const s = side === "away" ? sa : sh; text(b, x + 3 + sw - tw(s, 2), y + 1, s, g.state === "post" && leader && leader !== side ? C.DIM : C.W, 2); }
+  });
+  text(b, w - stw - 2, 5, l1, col); text(b, w - stw - 2, 21, l2, col);
+  return b;
+}
+function leagueCard(lbl, color) { const w = tw(lbl, 2) + 10, b = makeBuf(w); fill(b, 0, 4, w, 24, ledSafe(hexRgb(color), 120)); text(b, 5, 9, lbl, C.W, 2); return b; }
+function messageBuf(top, big, col) {
+  const b = makeBuf(192);
+  if (big) { text(b, (192 - tw(top)) / 2 | 0, 0, top, col || C.UP); text(b, (192 - tw(big, 2)) / 2 | 0, 11, big, C.W, 2); }
+  else { text(b, Math.max(0, (192 - tw(top)) / 2 | 0), 12, top, col || C.UP); }
+  return b;
+}
+function buildStrip(games) {
+  const parts = []; let last = null;
+  games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g)); });
+  if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
+  const total = parts.reduce((s, p) => s + p.w + 12, 0), b = makeBuf(total); let x = 0;
+  parts.forEach(p => { for (let j = 0; j < 32; j++) b.px.set(p.px.subarray(j * p.w * 3, (j + 1) * p.w * 3), (j * total + x) * 3); x += p.w + 6; fill(b, x, 4, 1, 24, C.DIV); x += 6; });
+  return b;
+}
+const SCALE = 4;
+// ---- score alerts (same rules as device/scoretime/alerts.py) ----
+const ALERT_SECONDS = 14;
+function alertLabel(sport, d) {
+  if (d <= 0) return null;
+  if (sport === "football") return d >= 6 ? "TOUCHDOWN" : ({ 3: "FIELD GOAL", 2: "SAFETY" })[d] || null;
+  if (sport === "hockey" || sport === "soccer") return "GOAL";
+  if (sport === "baseball") return d === 1 ? "RUN SCORES" : `${d} RUNS SCORE`;
+  return null;
+}
+function detectAlerts(prev, games) {
+  const found = [], snap = {};
+  for (const g of games) {
+    const a = parseInt(g.away.score), h = parseInt(g.home.score); snap[g.id] = [a, h];
+    const was = prev[g.id]; if (!was || g.state === "pre") continue;
+    [["away", a, was[0]], ["home", h, was[1]]].forEach(([side, now, before]) => {
+      const t = g[side]; if (isNaN(now) || isNaN(before) || !(g.alert_teams || []).includes(t.id)) return;
+      const label = alertLabel(g.sport, now - before); if (label) found.push({ game: g, side, team: t, label });
+    });
+  }
+  return [found, snap];
+}
+function textOn(c) { return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) > 150 ? [0, 0, 0] : C.W; }
+function alertBuf(al, t) {
+  const b = makeBuf(192), col = ledSafe(hexRgb(al.team.color), 120), fg = textOn(col), label = al.label;
+  if (t < 1.8) { const on = Math.floor(t / 0.3) % 2 === 0; if (on) fill(b, 0, 0, 192, 32, col);
+    text(b, (192 - tw(label, 2)) / 2 | 0, 9, label, on ? fg : col, 2); return b; }
+  if (t < 6) {
+    const bw = 46, ab = al.team.abbr.slice(0, 4); fill(b, 0, 0, bw, 32, col);
+    let sc = tw(ab, 2) <= bw - 4 ? 2 : 1; text(b, (bw - tw(ab, sc)) / 2 | 0, (32 - 7 * sc) / 2 | 0, ab, fg, sc);
+    const x = bw + 6; sc = tw(label, 2) <= 192 - x - 2 ? 2 : 1; text(b, x, sc === 2 ? 3 : 6, label, C.W, sc);
+    const g = al.game; text(b, x, 22, `${g.away.abbr} ${g.away.score}  ${g.home.abbr} ${g.home.score}`, C.LIVE); return b;
+  }
+  const card = gameCard(al.game), out = makeBuf(192), x0 = Math.max(0, (192 - card.w) / 2 | 0);
+  for (let y = 0; y < 32; y++) for (let x = 0; x < Math.min(card.w, 192); x++) { const o = (y * card.w + x) * 3, q = (y * 192 + x0 + x) * 3;
+    out.px[q] = card.px[o]; out.px[q + 1] = card.px[o + 1]; out.px[q + 2] = card.px[o + 2]; }
+  return out;
+}
+// ---- night schedule (same rules as device/scoretime/app.py night_mode) ----
+function nightMode(settings) {
+  const n = (settings || {}).night || {}; if (n.mode !== "dim" && n.mode !== "blank") return null;
+  let hm; try { hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: settings.timezone || undefined }).format(new Date()); }
+  catch (e) { hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()); }
+  const m = v => { const [h, mm] = (v || "0:0").split(":"); return (+h % 24) * 60 + +mm; };
+  const cur = m(hm), st = m(n.start || "23:00"), en = m(n.end || "07:00");
+  return (st < en ? cur >= st && cur < en : cur >= st || cur < en) ? n.mode : null;
+}
+
+class LedPreview {
+  constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
+    this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
+  set(games) { this.setStrip(buildStrip(games)); }
+  setStrip(buf) { this.strip = buf; if (buf.w <= 192) this.off = 0; else this.off %= buf.w; }
+  stop() { cancelAnimationFrame(this.raf); }
+  tick(ts) {
+    this.raf = requestAnimationFrame(this.tick);
+    if (ts - this.last < 25) return; this.last = ts;
+    const { ctx } = this, k = this.bright;
+    let s = this.strip;
+    if (this.blank) { s = makeBuf(192); this.alerts = []; }
+    else if (this.alerts.length) {
+      const al = this.alerts[0]; al.t0 ||= ts; const t = (ts - al.t0) / 1000;
+      if (t < ALERT_SECONDS) s = alertBuf(al, t); else this.alerts.shift();
+    }
+    ctx.fillStyle = "#080808"; ctx.fillRect(0, 0, 192 * SCALE, 32 * SCALE);
+    const scroll = s === this.strip && s.w > 192, base = scroll ? this.off : -Math.floor((192 - s.w) / 2);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 192; x++) {
+      let sx = x + base; if (scroll) sx %= s.w; let r = 0, g = 0, bl = 0;
+      if (sx >= 0 && sx < s.w) { const o = (y * s.w + sx) * 3; r = s.px[o]; g = s.px[o + 1]; bl = s.px[o + 2]; }
+      ctx.fillStyle = (r | g | bl) ? `rgb(${r * k | 0},${g * k | 0},${bl * k | 0})` : "#161616";
+      ctx.beginPath(); ctx.arc(x * SCALE + 2, y * SCALE + 2, 1.55, 0, 6.3); ctx.fill();
+    }
+    if (scroll && !this.paused) this.off = (this.off + this.speed) % s.w;
+  }
+}
+

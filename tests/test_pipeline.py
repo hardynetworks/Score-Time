@@ -49,10 +49,12 @@ def test_pairing_flow():
     h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
     feed = c.get("/api/device/feed", headers=h).json()
     assert feed["paired"] is False and len(feed["pair_code"]) == 6
-    tok = c.post("/api/auth/anon").json()["token"]
-    auth = {"Authorization": "Bearer " + tok}
-    assert c.post("/api/me/devices/claim", json={"code": "nope00"}, headers=auth).status_code == 404
-    d = c.post("/api/me/devices/claim", json={"code": feed["pair_code"].lower()}, headers=auth).json()
+    assert c.get("/api/me/devices").status_code == 401
+    assert c.post("/api/auth/signup", json={"email": "a@b.co", "password": "short"}).status_code == 422
+    assert c.post("/api/auth/signup", json={"email": "Fan@Example.com", "password": "goteam1234"}).status_code == 200
+    auth = {}
+    assert c.post("/api/me/devices/claim", json={"code": "nope00"}).status_code == 404
+    d = c.post("/api/me/devices/claim", json={"code": feed["pair_code"].lower()}).json()
     c.put(f"/api/me/devices/{d['id']}/selection", json={"leagues": {"nba": {"mode": "all"}}}, headers=auth)
     feed = c.get("/api/device/feed", headers=h).json()
     assert feed["paired"] and {g["league"] for g in feed["games"]} == {"nba"}
@@ -68,3 +70,96 @@ def test_real_espn_fixtures_parse():
         games = espn.normalize_scoreboard(lg, raw, tz)
         assert games and all(g["home"]["abbr"] and g["away"]["abbr"] for g in games)
         assert render.build_strip(games, tz, {}).height == 32
+
+
+def test_login_and_qr_link():
+    import hashlib
+    from fastapi.testclient import TestClient
+    import app as server
+    phone = TestClient(server.app)
+    assert phone.post("/api/auth/signup", json={"email": "qr@example.com", "password": "goteam1234"}).status_code == 200
+    assert phone.post("/api/auth/signup", json={"email": "QR@example.com", "password": "goteam1234"}).status_code == 409
+    phone.post("/api/auth/logout")
+    assert phone.get("/api/auth/me").status_code == 401
+    assert phone.post("/api/auth/login", json={"email": "qr@example.com", "password": "wrongpass1"}).status_code == 401
+    assert phone.post("/api/auth/login", json={"email": "qr@example.com", "password": "goteam1234"}).status_code == 200
+    assert phone.get("/api/auth/me").json()["email"] == "qr@example.com"
+
+    token = "K7QAP4XM9TRW"
+    # phone gets there before the board is online -> 404, then board registers
+    assert phone.post("/api/me/devices/link", json={"token": token}).status_code == 404
+    board = TestClient(server.app)
+    dev = board.post("/api/device/register", json={"hardware_id": "pi-qr",
+                     "claim_hash": hashlib.sha256(token.encode()).hexdigest()}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    feed = board.get("/api/device/feed", headers=h).json()
+    assert feed["has_claim"] and feed["link_base"].endswith("/L/")
+    d = phone.post("/api/me/devices/link", json={"token": token.lower(), "name": "Den"}).json()
+    assert d["name"] == "Den"
+    assert board.get("/api/device/feed", headers=h).json()["paired"] is True
+    # someone else can't steal it with the same token
+    other = TestClient(server.app)
+    other.post("/api/auth/signup", json={"email": "x@example.com", "password": "goteam1234"})
+    assert other.post("/api/me/devices/link", json={"token": token}).status_code == 404
+    # after removal the board can set a new claim token
+    phone.delete(f"/api/me/devices/{d['id']}")
+    assert board.post("/api/device/claim-hash", headers=h,
+                      json={"claim_hash": hashlib.sha256(b"NEWTOKEN1234").hexdigest()}).status_code == 200
+
+
+def test_pair_screen_qr_fits_32_rows():
+    m = render.qr_matrix("https://scores.hardynetworks.net/L/K7QAP4XM9TRW".upper())
+    assert m is not None and len(m) + 2 <= 32
+    img = render.pair_screen("https://scores.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
+    assert img.size == (192, 32)
+
+
+def test_setup_portal_pages():
+    from scoretime import setup_portal as sp
+    page = sp.portal_form([{"ssid": "Home <5G>", "signal": 70, "secure": True}], "bad")
+    assert "Home &lt;5G&gt;" in page and 'role="alert"' in page
+    assert "QR code" in sp.portal_connecting("Home")
+
+
+def test_score_alert_detection():
+    from scoretime import alerts
+    sel = {"leagues": {"nfl": {"mode": "teams", "teams": ["12"]}}, "pinned": []}
+    g0 = espn.select_games({"nfl": _games("nfl")}, sel)
+    assert g0[0]["alert_teams"] == ["12"]
+    found, snap = alerts.detect({}, g0)
+    assert found == []                                   # first poll is just a baseline
+    g1 = [dict(g, home=dict(g["home"], score=str(int(g["home"]["score"]) + 7)),
+               away=dict(g["away"], score=str(int(g["away"]["score"]) + 3))) for g in g0]
+    found, _ = alerts.detect(snap, g1)
+    assert [(a["team"]["abbr"], a["label"]) for a in found] == [("KC", "TOUCHDOWN")]   # BUF isn't followed
+    assert alerts.label_for("baseball", 2) == "2 RUNS SCORE" and alerts.label_for("basketball", 3) is None
+    tz = datetime.now().astimezone().tzinfo
+    for t in (0.1, 0.4, 3, 8):
+        assert render.alert_frame(found[0], t, tz).size == (192, 32)
+
+
+def test_night_schedule():
+    from scoretime.app import effective_brightness, night_mode
+    s = {"brightness": 70, "night": {"mode": "dim", "start": "22:30", "end": "06:00", "brightness": 12}}
+    assert effective_brightness(s, datetime(2026, 1, 1, 23, 0)) == 12
+    assert effective_brightness(s, datetime(2026, 1, 1, 5, 59)) == 12
+    assert effective_brightness(s, datetime(2026, 1, 1, 12, 0)) == 70
+    assert night_mode({"night": {"mode": "blank", "start": "01:00", "end": "05:00"}}, datetime(2026, 1, 1, 2, 0)) == "blank"
+    assert night_mode({"night": {"mode": "off"}}, datetime(2026, 1, 1, 2, 0)) is None
+
+
+def test_settings_alerts_and_night_validation():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-n"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "night@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{d['id']}/settings"
+    assert c.put(url, json={"night": {"mode": "dim", "start": "25:00"}}).status_code == 422
+    r = c.put(url, json={"alerts": False, "night": {"mode": "blank", "start": "23:30", "end": "06:15"}}).json()
+    assert r["settings"]["alerts"] is False and r["settings"]["night"]["mode"] == "blank"
+    s = c.get("/api/device/feed", headers=h).json()["settings"]
+    assert s["night"]["end"] == "06:15"

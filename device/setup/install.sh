@@ -7,8 +7,9 @@
 # What it does:
 #   1. installs the LED driver (hzeller/rpi-rgb-led-matrix Python bindings)
 #   2. installs this app to /opt/scoretime and a systemd service
-#   3. installs Comitup so the Pi broadcasts a "ScoreTime-XXXX" setup hotspot
-#      whenever it can't reach a known Wi-Fi network
+#   3. installs the setup portal: when the Pi can't reach a known Wi-Fi it
+#      starts a "ScoreTime-1234" hotspot (password shown on the LEDs) with a
+#      captive page to pick the home Wi-Fi
 #   4. applies Pi tweaks the LED driver needs (sound off, one CPU core reserved)
 # Reboot when it finishes.
 set -euo pipefail
@@ -16,12 +17,11 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo"; exit 1; }
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SERVER_URL="${SERVER_URL:-https://scores.hardynetworks.net}"
-SKIP_COMITUP="${SKIP_COMITUP:-0}"
 BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 
 echo "==> Packages"
 apt-get update
-apt-get install -y git python3-venv python3-dev cython3 build-essential network-manager rsync
+apt-get install -y git python3-venv python3-dev cython3 build-essential network-manager rsync dnsmasq-base
 
 echo "==> App -> /opt/scoretime"
 mkdir -p /opt/scoretime
@@ -57,23 +57,17 @@ echo "blacklist snd_bcm2835" > /etc/modprobe.d/blacklist-rgb-matrix.conf
 # Reserve CPU core 3 for the refresh thread -> less flicker.
 grep -q 'isolcpus=3' "$BOOT/cmdline.txt" || sed -i 's/$/ isolcpus=3/' "$BOOT/cmdline.txt"
 
-if [ "$SKIP_COMITUP" != "1" ]; then
-  echo "==> Wi-Fi setup hotspot (Comitup)"
-  # Steps from https://github.com/davesteele/comitup/wiki/Installing-Comitup
-  tmp=$(mktemp -d)
-  wget -qO "$tmp/src.deb" https://davesteele.github.io/comitup/latest/davesteele-comitup-apt-source_latest.deb
-  dpkg -i --force-all "$tmp/src.deb"; rm -rf "$tmp"
-  apt-get update
-  apt-get install -y comitup comitup-watch
-  install -m 0644 /opt/scoretime/device/setup/comitup.conf /etc/comitup.conf
-  install -m 0755 /opt/scoretime/device/setup/scoretime-wifi-callback /usr/local/bin/
-  install -m 0755 /opt/scoretime/device/setup/scoretime-wifi-reset /usr/local/bin/
-  # Comitup wants NetworkManager to own Wi-Fi exclusively.
-  [ -f /etc/network/interfaces ] && mv /etc/network/interfaces /etc/network/interfaces.bak || true
-  [ -f /etc/wpa_supplicant/wpa_supplicant.conf ] && mv /etc/wpa_supplicant/wpa_supplicant.conf /etc/wpa_supplicant/wpa_supplicant.conf.bak || true
-  for s in dnsmasq systemd-resolved dhcpd dhcpcd wpa-supplicant; do systemctl mask "$s.service" 2>/dev/null || true; done
-  systemctl enable NetworkManager.service comitup.service
-fi
+echo "==> Wi-Fi setup hotspot + captive portal"
+# NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
+# Pi so phones pop up the setup page automatically (captive portal).
+mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+echo "address=/#/10.42.0.1" > /etc/NetworkManager/dnsmasq-shared.d/scoretime-captive.conf
+install -m 0755 /opt/scoretime/device/setup/scoretime-wifi-reset /usr/local/bin/
+cp /opt/scoretime/device/systemd/scoretime-setup.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable NetworkManager.service scoretime-setup.service
+# Older images used dhcpcd/wpa_supplicant directly; NetworkManager must own Wi-Fi.
+systemctl disable --now dhcpcd.service 2>/dev/null || true
 
 echo
 echo "Done. Reboot now: sudo reboot"

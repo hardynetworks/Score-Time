@@ -1,6 +1,6 @@
 [Unit]
 Description=Score Time LED scoreboard
-After=network-online.target comitup.service
+After=network-online.target scoretime-setup.service
 Wants=network-online.target
 
 [Service]

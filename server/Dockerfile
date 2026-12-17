@@ -9,4 +9,5 @@ ENV SCORETIME_DB=/data/scoretime.db
 VOLUME /data
 WORKDIR /app/server
 EXPOSE 8000
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# Only the reverse proxy can reach the container (see docker-compose.yml), so trust its X-Forwarded-* headers.
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

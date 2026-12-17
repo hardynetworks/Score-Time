@@ -4,6 +4,8 @@ The flow: phone / Pi -> `https://scores.hardynetworks.net` -> NetBird reverse pr
 
 ## 1. Run the container
 
+Easiest: `curl -fsSL https://raw.githubusercontent.com/hardynetworks/Score-Time/main/deploy/install-server.sh | sudo bash` does all of the steps below, asks for the port, and offers to set the Docker/NetBird boot order. Manual steps:
+
 ```bash
 git clone https://github.com/hardynetworks/score-time.git && cd score-time
 netbird status | grep "NetBird IP"          # e.g. 100.92.14.7/16

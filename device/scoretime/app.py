@@ -11,10 +11,12 @@ A data thread fetches games; the render loop scrolls them at a fixed FPS.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import platform
+import secrets
 import threading
 import time
 import urllib.request
@@ -28,6 +30,7 @@ import demo_data  # from shared/
 import espn       # from shared/
 from PIL import Image
 
+from . import alerts as alerts_mod
 from . import render
 
 log = logging.getLogger("scoretime")
@@ -68,6 +71,17 @@ def load_config(path: str | None) -> dict[str, Any]:
     return cfg
 
 
+TOKEN_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"
+
+
+def new_claim_token() -> str:
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(12))
+
+
+def sha256(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
 def hardware_id() -> str:
     """Stable per-board id (Pi CPU serial), falls back to MAC."""
     try:
@@ -88,9 +102,22 @@ class State:
         self.games: list[dict] = []
         self.mode = "loading"            # loading | games | pair | wifi_setup | error
         self.pair_code = ""
+        self.link_url = ""
         self.message = ""
         self.settings: dict[str, Any] = {"brightness": None, "speed": 1, "timezone": None}
         self.version = 0                 # bumps whenever the strip must be rebuilt
+        self.alert_queue: list[dict] = []
+        self._snapshot: dict[str, tuple] = {}
+
+    def set_games(self, games: list[dict], **kw):
+        """Update games and queue alerts for scoring plays since the last poll."""
+        found, snap = alerts_mod.detect(self._snapshot, games)
+        self._snapshot = snap
+        enabled = (kw.get("settings") or self.settings).get("alerts", True) is not False
+        with self.lock:
+            if enabled:
+                self.alert_queue.extend(found[:3])
+        self.update(mode="games", games=games, **kw)
 
     def update(self, **kw):
         with self.lock:
@@ -120,13 +147,18 @@ class CloudSource:
         self.creds_path = Path(cfg["state_file"])
         self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
 
-    def _register(self):
-        r = _http_json(f"{self.server}/api/device/register", "POST",
-                       {"hardware_id": hardware_id(), "model": platform.machine()})
-        self.creds = {"device_id": r["device_id"], "device_secret": r["device_secret"]}
+    def _save(self):
         self.creds_path.parent.mkdir(parents=True, exist_ok=True)
         self.creds_path.write_text(json.dumps(self.creds))
         os.chmod(self.creds_path, 0o600)
+
+    def _register(self):
+        # The claim token is what the QR code carries; the server only ever gets its hash.
+        token = new_claim_token()
+        r = _http_json(f"{self.server}/api/device/register", "POST",
+                       {"hardware_id": hardware_id(), "model": platform.machine(), "claim_hash": sha256(token)})
+        self.creds = {"device_id": r["device_id"], "device_secret": r["device_secret"], "claim_token": token}
+        self._save()
 
     def poll(self) -> float:
         if not self.creds:
@@ -140,10 +172,16 @@ class CloudSource:
                 return 1
             raise
         if not feed.get("paired"):
-            self.state.update(mode="pair", pair_code=feed.get("pair_code", ""))
+            if not feed.get("has_claim") or not self.creds.get("claim_token"):
+                # e.g. removed from an account: make a fresh QR token
+                self.creds["claim_token"] = new_claim_token()
+                _http_json(f"{self.server}/api/device/claim-hash", "POST", {"claim_hash": sha256(self.creds["claim_token"])},
+                           headers={"X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]})
+                self._save()
+            link = (feed.get("link_base") or self.server + "/L/") + self.creds["claim_token"]
+            self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
-            self.state.update(mode="games", games=feed.get("games", []),
-                              settings=feed.get("settings", self.state.settings))
+            self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings))
         return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
 
 
@@ -166,7 +204,7 @@ class LocalSource:
                     all_games[lg] = self.cache.games(lg)
             except Exception as e:  # one bad league shouldn't blank the board
                 log.warning("fetch %s failed: %s", lg, e)
-        self.state.update(mode="games", games=espn.select_games(all_games, sel))
+        self.state.set_games(espn.select_games(all_games, sel))
         return 5 if self.demo else self.cfg["poll_seconds"]
 
 
@@ -185,13 +223,13 @@ def data_loop(source, state: State, stop: threading.Event):
         stop.wait(wait)
 
 
-def read_wifi_state(path: str) -> tuple[str, str]:
-    """Written by setup/comitup-callback.sh: '<STATE> <ap-name>'."""
+def read_wifi_state(path: str) -> tuple[str, str, str, str]:
+    """Written by setup_portal.py: '<STATE> [ssid] [hotspot password] [note]'."""
     try:
-        parts = Path(path).read_text().split()
-        return parts[0], (parts[1] if len(parts) > 1 else "")
+        parts = Path(path).read_text().split() + ["", "", ""]
+        return parts[0], parts[1], parts[2], parts[3]
     except (OSError, IndexError):
-        return "CONNECTED", ""
+        return "CONNECTED", "", "", ""
 
 
 # --------------------------------------------------------------------------- #
@@ -229,6 +267,33 @@ class Scroller:
         return out
 
 
+def _minutes(hhmm: str) -> int:
+    h, m = (hhmm or "0:0").split(":")[:2]
+    return int(h) * 60 + int(m)
+
+
+def night_mode(settings: dict, now: datetime) -> str | None:
+    """'dim' or 'blank' while inside the night window from the app, else None."""
+    n = settings.get("night") or {}
+    if n.get("mode") not in ("dim", "blank"):
+        return None
+    try:
+        start, end, cur = _minutes(n.get("start", "23:00")), _minutes(n.get("end", "07:00")), now.hour * 60 + now.minute
+    except ValueError:
+        return None
+    inside = start <= cur < end if start < end else (cur >= start or cur < end)   # window may cross midnight
+    return n["mode"] if inside else None
+
+
+def effective_brightness(settings: dict, now: datetime) -> int:
+    mode = night_mode(settings, now)
+    if mode == "blank":
+        return 0
+    if mode == "dim":
+        return int((settings.get("night") or {}).get("brightness") or 15)
+    return int(settings.get("brightness") or 70)
+
+
 def build_frame_source(state: State, cfg, width: int):
     scroller = Scroller(width)
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
@@ -241,19 +306,32 @@ def build_frame_source(state: State, cfg, width: int):
             return datetime.now().astimezone().tzinfo
 
     def next_frame() -> Image.Image:
-        wifi, ap = read_wifi_state(cfg["wifi_state_file"])
+        wifi, ap, psk, note = read_wifi_state(cfg["wifi_state_file"])
         step = max(1, int(state.settings.get("speed") or cfg["scroll_px_per_frame"]))
         if wifi == "HOTSPOT":
-            strip = render.text_strip(f"WIFI SETUP: JOIN '{ap}' ON YOUR PHONE",
-                                      "A SETUP PAGE WILL OPEN. PICK YOUR HOME WIFI.      ")
-            scroller.set_strip(strip, ("wifi", ap))
-            return scroller.frame(step)
+            if note == "RETRY" and int(time.time()) % 8 < 3:
+                return render.message_screen("COULDN'T JOIN YOUR WIFI", "JOIN SETUP WIFI AND TRY AGAIN", color=render.RED)
+            return render.message_screen(f"JOIN WIFI: {ap}", f"PASSWORD: {psk}")
         if wifi == "CONNECTING":
-            return render.message_screen("CONNECTING TO WIFI...", ap)
+            return render.message_screen("CONNECTING TO WIFI...", ap.replace("_", " "))
+        if mode_now := night_mode(state.settings, datetime.now(tz())):
+            if mode_now == "blank":
+                with state.lock:
+                    state.alert_queue.clear()        # don't replay old alerts in the morning
+                return Image.new("RGB", (width, 32))
         with state.lock:
             mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
+            link = state.link_url
+            alert = state.alert_queue[0] if state.alert_queue and mode == "games" else None
+        if alert is not None:
+            started = alert.setdefault("_t0", time.time())
+            t = time.time() - started
+            if t < alerts_mod.ALERT_SECONDS:
+                return render.alert_frame(alert, t, tz())
+            with state.lock:
+                state.alert_queue.pop(0)
         if mode == "pair":
-            return render.message_screen("ENTER THIS CODE IN THE APP", big=code)
+            return render.pair_screen(link, code)
         if mode == "loading":
             return render.message_screen("SCORE TIME", "LOADING SCORES...")
         if mode == "error" and not games:
@@ -269,7 +347,16 @@ def build_frame_source(state: State, cfg, width: int):
     return next_frame
 
 
-def run(cfg, backend, frames: int | None = None, on_frame=None):
+def inject_test_alert(state: State) -> None:
+    """Queue a fake scoring play on the first game shown (for --test-alert / demos)."""
+    with state.lock:
+        g = next((g for g in state.games if g["state"] != "pre"), state.games[0] if state.games else None)
+        if g:
+            label = {"football": "TOUCHDOWN", "baseball": "RUN SCORES"}.get(g["sport"], "GOAL")
+            state.alert_queue.append({"game": g, "side": "home", "team": g["home"], "label": label})
+
+
+def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False):
     state = State()
     src = cfg["source"]
     source = CloudSource(cfg, state) if src == "cloud" else LocalSource(cfg, state, demo=(src == "demo"))
@@ -279,19 +366,33 @@ def run(cfg, backend, frames: int | None = None, on_frame=None):
             source.poll()              # synchronous first fetch for tests / GIF export
         except Exception as e:
             log.warning("initial poll failed: %s", e)
+    if test_alert:
+        if frames is None:
+            try:
+                source.poll()
+            except Exception as e:
+                log.warning("initial poll failed: %s", e)
+        inject_test_alert(state)
     t = threading.Thread(target=data_loop, args=(source, state, stop), daemon=True)
     t.start()
     next_frame = build_frame_source(state, cfg, backend.width)
+    def tz_now():
+        name = state.settings.get("timezone") or cfg.get("timezone")
+        try:
+            return datetime.now(ZoneInfo(name)) if name else datetime.now()
+        except Exception:
+            return datetime.now()
     dt = 1.0 / cfg["fps"]
     last_brightness = None
     n = 0
     try:
         while frames is None or n < frames:
             t0 = time.time()
-            b = state.settings.get("brightness")
-            if b and b != last_brightness:
-                backend.set_brightness(b)
-                last_brightness = b
+            if n % 40 == 0 or last_brightness is None:      # about once a second
+                b = effective_brightness(state.settings, tz_now())
+                if b and b != last_brightness:            # 0 = night "screen off": frames are black instead
+                    backend.set_brightness(b)
+                    last_brightness = b
             img = next_frame()
             backend.show(img)
             if on_frame:
@@ -312,6 +413,7 @@ def main(argv=None):
     p.add_argument("--server", help="override server_url")
     p.add_argument("--gif", help="render N frames to an animated GIF and exit (no display)")
     p.add_argument("--frames", type=int, default=400)
+    p.add_argument("--test-alert", action="store_true", help="play a score alert right away")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -333,7 +435,8 @@ def main(argv=None):
         frames: list[Image.Image] = []
         dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
                                   "set_brightness": lambda s, b: None})()
-        run(cfg, dummy, frames=args.frames, on_frame=lambda im: frames.append(display.led_look(im, 4)))
+        run(cfg, dummy, frames=args.frames, on_frame=lambda im: frames.append(display.led_look(im, 4)),
+            test_alert=args.test_alert)
         frames[0].save(args.gif, save_all=True, append_images=frames[1::2], duration=50, loop=0)
         print(f"wrote {args.gif} ({len(frames[::2])} frames)")
         return
@@ -344,7 +447,7 @@ def main(argv=None):
     if args.png:
         backend = display.MultiBackend(backend, display.PngBackend(args.png))
     try:
-        run(cfg, backend)
+        run(cfg, backend, test_alert=args.test_alert)
     except KeyboardInterrupt:
         pass
     finally:

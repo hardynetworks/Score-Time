@@ -71,7 +71,7 @@
     border: 1px solid transparent; text-align: left; font-size: 13px; font-weight: 600; }
   .team.on { border-color: var(--accent); background: #222b14; }
   .team .sw { width: 14px; height: 14px; border-radius: 4px; flex: none; }
-  input[type=text], input[type=search], select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
+  input[type=text], input[type=search], input[type=email], input[type=password], input[type=time], select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
     color: var(--text); border-radius: 10px; padding: 11px 12px; font: inherit; }
   input.code { font: 700 28px/1 ui-monospace, Menlo, monospace; letter-spacing: 10px; text-align: center; text-transform: uppercase; }
   input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -104,24 +104,25 @@
 <main id="view"></main>
 <div class="toast" id="toast"></div>
 
+<script src="/static/led.js"></script>
 <script>
 /* ======================================================================= *
  * Score Time phone web app. Talks to the FastAPI backend in ../app.py.
  * If the API can't be reached (e.g. opened as a standalone mockup) it
  * switches to an in-memory demo with sample games.
  * ======================================================================= */
-const FONT = {"0":["01110","10001","10011","10101","11001","10001","01110"],"1":["00100","01100","00100","00100","00100","00100","01110"],"2":["01110","10001","00001","00010","00100","01000","11111"],"3":["11110","00001","00001","01110","00001","00001","11110"],"4":["00010","00110","01010","10010","11111","00010","00010"],"5":["11111","10000","11110","00001","00001","10001","01110"],"6":["00110","01000","10000","11110","10001","10001","01110"],"7":["11111","00001","00010","00100","01000","01000","01000"],"8":["01110","10001","10001","01110","10001","10001","01110"],"9":["01110","10001","10001","01111","00001","00010","01100"],"A":["01110","10001","10001","11111","10001","10001","10001"],"B":["11110","10001","10001","11110","10001","10001","11110"],"C":["01110","10001","10000","10000","10000","10001","01110"],"D":["11100","10010","10001","10001","10001","10010","11100"],"E":["11111","10000","10000","11110","10000","10000","11111"],"F":["11111","10000","10000","11110","10000","10000","10000"],"G":["01110","10001","10000","10111","10001","10001","01111"],"H":["10001","10001","10001","11111","10001","10001","10001"],"I":["01110","00100","00100","00100","00100","00100","01110"],"J":["00111","00010","00010","00010","00010","10010","01100"],"K":["10001","10010","10100","11000","10100","10010","10001"],"L":["10000","10000","10000","10000","10000","10000","11111"],"M":["10001","11011","10101","10101","10001","10001","10001"],"N":["10001","10001","11001","10101","10011","10001","10001"],"O":["01110","10001","10001","10001","10001","10001","01110"],"P":["11110","10001","10001","11110","10000","10000","10000"],"Q":["01110","10001","10001","10001","10101","10010","01101"],"R":["11110","10001","10001","11110","10100","10010","10001"],"S":["01111","10000","10000","01110","00001","00001","11110"],"T":["11111","00100","00100","00100","00100","00100","00100"],"U":["10001","10001","10001","10001","10001","10001","01110"],"V":["10001","10001","10001","10001","10001","01010","00100"],"W":["10001","10001","10001","10101","10101","10101","01010"],"X":["10001","10001","01010","00100","01010","10001","10001"],"Y":["10001","10001","10001","01010","00100","00100","00100"],"Z":["11111","00001","00010","00100","01000","10000","11111"]," ":["000","000","000","000","000","000","000"],":":["0","1","1","0","1","1","0"],".":["0","0","0","0","0","1","1"],"'":["1","1","0","0","0","0","0"],"-":["000","000","000","111","000","000","000"],"+":["000","010","010","111","010","010","000"],"/":["00001","00010","00010","00100","01000","01000","10000"],"&":["01100","10010","10100","01000","10101","10010","01101"],"@":["01110","10001","10111","10101","10111","10000","01111"],"#":["01010","11111","01010","01010","01010","11111","01010"],"!":["1","1","1","1","1","0","1"],"?":["01110","10001","00001","00010","00100","00000","00100"],"(":["01","10","10","10","10","10","01"],")":["10","01","01","01","01","01","10"]}; // generated from device/scoretime/font.py
-const LEAGUE_COLORS = {};
+
 
 // ---------------------------------------------------------------- API ---
 let DEMO = false;
-let TOKEN = null;
-try { TOKEN = localStorage.getItem("tb_token"); } catch (e) {}
+let ME = null;            // {email} once logged in
+const ss = { get: k => { try { return sessionStorage.getItem(k); } catch (e) { return null; } },
+             set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) {} } };
 
 async function api(method, path, body) {
   if (DEMO) return demoApi(method, path, body);
   const res = await fetch(path, {
-    method, headers: { "Content-Type": "application/json", ...(TOKEN ? { Authorization: "Bearer " + TOKEN } : {}) },
+    method, headers: { "Content-Type": "application/json" }, credentials: "same-origin",
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -136,17 +137,18 @@ async function boot() {
   try {
     const h = await fetch("/healthz", { cache: "no-store" });
     if (!h.ok || !(h.headers.get("content-type") || "").includes("json")) throw 0;
-    if (!TOKEN) {
-      TOKEN = (await api("POST", "/api/auth/anon")).token;
-      try { localStorage.setItem("tb_token", TOKEN); } catch (e) {}
-    }
-    await api("GET", "/api/me/devices");
+    try { ME = await api("GET", "/api/auth/me"); } catch (e) { ME = null; }
   } catch (e) {
     DEMO = true;
     document.getElementById("demoBanner").classList.remove("hidden");
   }
   LEAGUES = await api("GET", "/api/leagues");
   LEAGUES.forEach(l => LEAGUE_COLORS[l.key] = l.color);
+  // QR codes on boards open /L/<token>; /login and /signup are plain entry points
+  const lm = location.pathname.match(/^\/l\/([A-Za-z0-9]{8,64})$/i);
+  if (lm) ss.set("st_link", lm[1].toUpperCase());
+  const p = location.pathname.toLowerCase();
+  if (!DEMO && p !== "/") history.replaceState(null, "", "/" + (p === "/signup" ? "#signup" : location.hash));
   route();
 }
 
@@ -260,75 +262,11 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
   throw new Error("not found: " + path);
-}
-
-// ------------------------------------------------------- LED preview ---
-// Same layout as device/scoretime/render.py, drawn on a 192x32 canvas.
-function hexRgb(h) { h = (h || "444444").replace("#", ""); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
-function ledSafe(c, min = 90) { const p = Math.max(...c); if (p >= min) return c; if (!p) return [60, 60, 60]; return c.map(v => Math.min(255, Math.round(v * min / p))); }
-function tw(t, s = 1) { let w = 0; for (const ch of String(t).toUpperCase()) w += ((FONT[ch] || FONT["?"])[0].length + 1) * s; return Math.max(0, w - s); }
-function makeBuf(w) { return { w, h: 32, px: new Uint8ClampedArray(w * 32 * 3) }; }
-function fill(b, x, y, w, h, c) { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (i >= 0 && i < b.w && j >= 0 && j < 32) { const o = (j * b.w + i) * 3; b.px[o] = c[0]; b.px[o + 1] = c[1]; b.px[o + 2] = c[2]; } }
-function text(b, x, y, t, c, s = 1) {
-  for (const ch of String(t).toUpperCase()) { const g = FONT[ch] || FONT["?"];
-    g.forEach((row, r) => [...row].forEach((bit, k) => { if (bit === "1") fill(b, x + k * s, y + r * s, s, s, c); }));
-    x += (g[0].length + 1) * s; }
-}
-const C = { W: [255, 255, 255], DIM: [110, 110, 110], LIVE: [255, 200, 0], FIN: [170, 170, 170], UP: [0, 190, 255], RED: [255, 40, 40], DIV: [40, 40, 40] };
-function preStatus(g) { const d = new Date(g.start); const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, " $1M").split(" ");
-  if (d.toDateString() === new Date().toDateString()) return [t[0], t[1] || ""];
-  return [d.toLocaleDateString([], { weekday: "short" }).toUpperCase(), t[0] + (t[1] || "")[0]]; }
-function gameCard(g) {
-  const BOX = 27, sa = String(g.away.score || ""), sh = String(g.home.score || ""), showS = g.state !== "pre";
-  const sw = showS ? Math.max(tw(sa, 2), tw(sh, 2), 12) : 0;
-  let [l1, l2] = g.state === "pre" ? preStatus(g) : g.status; const col = g.state === "pre" ? C.UP : g.state === "post" ? C.FIN : C.LIVE;
-  const bases = g.sport === "baseball" && g.state === "in";
-  const stw = Math.max(tw(l1), tw(l2), bases ? 21 : 0), posw = g.sport === "football" ? 4 : 0;
-  const w = BOX + posw + (showS ? 3 + sw : 0) + 5 + stw + 2, b = makeBuf(w);
-  let leader = null; if (showS && /^\d+$/.test(sa) && /^\d+$/.test(sh) && sa !== sh) leader = +sa > +sh ? "away" : "home";
-  [["away", g.away, 1], ["home", g.home, 17]].forEach(([side, t, y]) => {
-    const tc = ledSafe(hexRgb(t.color)); fill(b, 0, y, BOX, 15, tc); const a = t.abbr.slice(0, 4), aw = tw(a);
-    text(b, Math.floor((BOX - aw) / 2) + (BOX - aw) % 2, y + 4, a, (0.299 * tc[0] + 0.587 * tc[1] + 0.114 * tc[2]) > 150 ? [0, 0, 0] : C.W); let x = BOX;
-    if (posw) { if (g.situation.possession === t.id) fill(b, x + 1, y + 6, 2, 3, g.situation.redzone ? C.RED : [200, 120, 40]); x += posw; }
-    if (showS) { const s = side === "away" ? sa : sh; text(b, x + 3 + sw - tw(s, 2), y + 1, s, g.state === "post" && leader && leader !== side ? C.DIM : C.W, 2); }
-  });
-  text(b, w - stw - 2, 5, l1, col); text(b, w - stw - 2, 21, l2, col);
-  return b;
-}
-function leagueCard(lbl, color) { const w = tw(lbl, 2) + 10, b = makeBuf(w); fill(b, 0, 4, w, 24, ledSafe(hexRgb(color), 120)); text(b, 5, 9, lbl, C.W, 2); return b; }
-function buildStrip(games) {
-  const parts = []; let last = null;
-  games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g)); });
-  if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
-  const total = parts.reduce((s, p) => s + p.w + 12, 0), b = makeBuf(total); let x = 0;
-  parts.forEach(p => { for (let j = 0; j < 32; j++) b.px.set(p.px.subarray(j * p.w * 3, (j + 1) * p.w * 3), (j * total + x) * 3); x += p.w + 6; fill(b, x, 4, 1, 24, C.DIV); x += 6; });
-  return b;
-}
-const SCALE = 4;
-class LedPreview {
-  constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
-    this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
-  set(games) { this.strip = buildStrip(games); if (this.strip.w <= 192) this.off = 0; else this.off %= this.strip.w; }
-  stop() { cancelAnimationFrame(this.raf); }
-  tick(ts) {
-    this.raf = requestAnimationFrame(this.tick);
-    if (ts - this.last < 25) return; this.last = ts;
-    const { ctx } = this, s = this.strip, k = this.bright;
-    ctx.fillStyle = "#080808"; ctx.fillRect(0, 0, 192 * SCALE, 32 * SCALE);
-    const scroll = s.w > 192, base = scroll ? this.off : -Math.floor((192 - s.w) / 2);
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 192; x++) {
-      let sx = x + base; if (scroll) sx %= s.w; let r = 0, g = 0, bl = 0;
-      if (sx >= 0 && sx < s.w) { const o = (y * s.w + sx) * 3; r = s.px[o]; g = s.px[o + 1]; bl = s.px[o + 2]; }
-      ctx.fillStyle = (r | g | bl) ? `rgb(${r * k | 0},${g * k | 0},${bl * k | 0})` : "#161616";
-      ctx.beginPath(); ctx.arc(x * SCALE + 2, y * SCALE + 2, 1.55, 0, 6.3); ctx.fill();
-    }
-    if (scroll) this.off = (this.off + this.speed) % s.w;
-  }
 }
 
 // --------------------------------------------------------------- UI ---
@@ -337,7 +275,7 @@ const $view = document.getElementById("view");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
 let preview = null, timers = [];
-function cleanup() { if (preview) preview.stop(); preview = null; timers.forEach(clearInterval); timers = []; }
+function cleanup() { if (preview) preview.stop(); preview = null; timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; }
 function setHeader(title, back) { document.getElementById("title").textContent = title; document.getElementById("backBtn").classList.toggle("hidden", !back); }
 document.getElementById("backBtn").onclick = () => history.back();
 window.addEventListener("hashchange", route);
@@ -347,6 +285,8 @@ async function route() {
   cleanup();
   const h = location.hash.slice(1);
   try {
+    if (!DEMO && !ME) return authView(h === "signup" ? "signup" : "login");
+    if (ss.get("st_link")) return linkView(ss.get("st_link"));
     if (!h) return await homeView();
     if (h === "add") return addView();
     const m = h.match(/^d\/(\w+)(?:\/(\w+))?$/);
@@ -356,6 +296,57 @@ async function route() {
 }
 
 function ledBlock() { return `<div class="led-wrap"><canvas class="led" id="led"></canvas></div>`; }
+
+function authView(mode) {
+  const sign = mode === "signup";
+  setHeader(sign ? "Create your account" : "Log in", false);
+  const linking = !!ss.get("st_link");
+  $view.innerHTML = `
+    ${linking ? `<div class="card"><strong>Almost done.</strong><div class="muted">${sign ? "Create an account" : "Log in"} and your board will link to it.</div></div>` : ""}
+    <form class="card" id="authForm" style="display:flex;flex-direction:column;gap:14px">
+      <label class="field">Email<input type="email" id="email" autocomplete="email" required></label>
+      <label class="field">Password${sign ? " (8+ characters)" : ""}
+        <input type="password" id="pw" autocomplete="${sign ? "new-password" : "current-password"}" minlength="8" required></label>
+      <button class="btn" type="submit">${sign ? "Create account" : "Log in"}</button>
+      <div class="muted" id="authErr" role="alert"></div>
+    </form>
+    <p class="muted" style="text-align:center">${sign ? `Already have an account? <a href="#login" style="color:var(--accent)">Log in</a>`
+      : `New here? <a href="#signup" style="color:var(--accent)">Create an account</a>`}</p>`;
+  document.getElementById("authForm").onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    try {
+      ME = await api("POST", sign ? "/api/auth/signup" : "/api/auth/login",
+        { email: document.getElementById("email").value, password: document.getElementById("pw").value });
+      location.hash = ""; route();
+    } catch (err) { document.getElementById("authErr").textContent = err.message; btn.disabled = false; }
+  };
+}
+
+function linkView(token) {
+  setHeader("Linking your board", false);
+  $view.innerHTML = `
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <label class="field">Name this board<input type="text" id="lname" value="Living Room" maxlength="40"></label>
+      <div class="row"><span class="dot" id="ldot" style="background:var(--warn)"></span><span id="lmsg">Looking for your board…</span></div>
+      <button class="btn ghost" id="lcancel" type="button">Cancel</button>
+    </div>
+    <p class="muted">Your board links as soon as it's online. That can take a minute after you pick your Wi-Fi.</p>`;
+  let tries = 0;
+  const attempt = async () => {
+    try {
+      const d = await api("POST", "/api/me/devices/link", { token, name: document.getElementById("lname").value || "My Score Time",
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      ss.set("st_link", null); toast("Board linked"); location.hash = "#d/" + d.id + "/leagues"; return;
+    } catch (e) {
+      document.getElementById("lmsg").textContent = e.message;
+      if (/already linked|Too many/.test(e.message) || ++tries > 60) { ss.set("st_link", null); return; }
+    }
+    timers.push(setTimeout(attempt, 5000));
+  };
+  document.getElementById("lcancel").onclick = () => { ss.set("st_link", null); location.hash = ""; route(); };
+  attempt();
+}
 
 async function homeView() {
   setHeader("Score Time", false);
@@ -371,8 +362,12 @@ async function homeView() {
         <div class="led-wrap"><canvas class="led" data-led="${esc(d.id)}"></canvas></div>
       </button>`).join("") : `<div class="card empty">No displays yet.<br>Plug in your board and add it here.</div>`}
     <button class="btn" onclick="go('add')">+ Add a display</button>
-    <p class="muted" style="text-align:center">Scores update about every 15 seconds during live games.</p>`;
+    <p class="muted" style="text-align:center">Scores update about every 15 seconds during live games.<br>
+      ${ME ? `Signed in as ${esc(ME.email)} · <button id="logout" style="color:var(--accent);padding:0">Log out</button><br>` : ""}
+      No board yet? Open the <a href="/demo" target="_blank" rel="noopener" style="color:var(--accent)">virtual board</a> on a computer and add it here.</p>`;
   $view.querySelectorAll("[data-dev]").forEach(el => el.onclick = () => go("d/" + el.dataset.dev));
+  const lo = document.getElementById("logout");
+  if (lo) lo.onclick = async () => { await api("POST", "/api/auth/logout"); ME = null; route(); };
   const first = devs[0];
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
@@ -386,9 +381,9 @@ function addView() {
   setHeader("Add a display", true);
   $view.innerHTML = `
     <div class="card steps">
-      <div class="step"><div><strong>Plug in the board.</strong><div class="muted">If it has never been online, it scrolls “WIFI SETUP: JOIN 'ScoreTime-XXXX'”.</div></div></div>
-      <div class="step"><div><strong>Join that Wi-Fi on this phone.</strong><div class="muted">A setup page opens by itself (or go to <b>http://10.41.0.1</b>). Pick your home Wi-Fi and type its password.</div></div></div>
-      <div class="step"><div><strong>Come back here.</strong><div class="muted">Your phone reconnects to your home Wi-Fi, and the board shows a 6-letter code.</div></div></div>
+      <div class="step"><div><strong>Plug in the board.</strong><div class="muted">If it has never been online, it scrolls the name and password of its setup Wi-Fi, such as “ScoreTime-1234”.</div></div></div>
+      <div class="step"><div><strong>Join that Wi-Fi on this phone.</strong><div class="muted">A setup page opens by itself (or go to <b>http://10.42.0.1</b>). Pick your home Wi-Fi and type its password.</div></div></div>
+      <div class="step"><div><strong>Scan the QR code on the board.</strong><div class="muted">Once it's online, the board shows a QR code. Scanning it links the board to this account. Or type the 6-character code next to it below.</div></div></div>
     </div>
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <label class="field">Code on the LED screen
@@ -523,6 +518,18 @@ function settingsTab(el, dev) {
       <label class="field">Scroll speed<div class="seg">${[[1, "Slow"], [2, "Medium"], [3, "Fast"]].map(([v, l]) => `<button data-sp="${v}" class="${s.speed == v ? "on" : ""}">${l}</button>`).join("")}</div></label>
       <label class="field">Time zone<input type="text" id="tz" value="${esc(s.timezone || "")}" placeholder="America/Chicago"></label>
     </div>
+    <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when your teams or pinned games score.</div></span>
+      <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
+    <div class="card" style="display:flex;flex-direction:column;gap:14px">
+      <div><strong>Night schedule</strong><div class="muted">Dim the board or turn the screen off overnight.</div></div>
+      <div class="seg">${[["off", "Off"], ["dim", "Dim"], ["blank", "Screen off"]].map(([v, l]) => `<button data-nm="${v}" class="${(s.night?.mode || "off") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div id="nightOpts" class="${(s.night?.mode || "off") === "off" ? "hidden" : ""}" style="display:flex;flex-direction:column;gap:14px">
+        <div class="row"><label class="field" style="flex:1">From<input type="time" id="nstart" value="${esc(s.night?.start || "23:00")}"></label>
+          <label class="field" style="flex:1">Until<input type="time" id="nend" value="${esc(s.night?.end || "07:00")}"></label></div>
+        <label class="field" id="nbWrap">Night brightness <span id="nbv" style="color:var(--text)">${s.night?.brightness || 15}%</span>
+          <input type="range" id="nbr" min="1" max="60" value="${s.night?.brightness || 15}"></label>
+      </div>
+    </div>
     <div class="card muted">Board ID: ${esc(id)} · ${dev.online ? "Online" : "Offline"}</div>
     <button class="btn danger" id="unpair">Remove this display</button>`;
   const put = async body => { const d = await api("PUT", `/api/me/devices/${id}/settings`, body); Object.assign(dev, d); return d; };
@@ -533,6 +540,20 @@ function settingsTab(el, dev) {
   el.querySelectorAll("[data-sp]").forEach(b => b.onclick = async () => { await put({ speed: +b.dataset.sp }); preview.speed = +b.dataset.sp;
     el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
+  document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  const night = { mode: "off", start: "23:00", end: "07:00", brightness: 15, ...(s.night || {}) };
+  const saveNight = async () => { await put({ night }); toast("Night schedule saved"); };
+  const nbw = document.getElementById("nbWrap"); nbw.classList.toggle("hidden", night.mode !== "dim");
+  el.querySelectorAll("[data-nm]").forEach(b => b.onclick = async () => {
+    night.mode = b.dataset.nm; el.querySelectorAll("[data-nm]").forEach(x => x.classList.toggle("on", x === b));
+    document.getElementById("nightOpts").classList.toggle("hidden", night.mode === "off"); nbw.classList.toggle("hidden", night.mode !== "dim");
+    await saveNight();
+  });
+  document.getElementById("nstart").onchange = e => { if (e.target.value) { night.start = e.target.value; saveNight(); } };
+  document.getElementById("nend").onchange = e => { if (e.target.value) { night.end = e.target.value; saveNight(); } };
+  const nbr = document.getElementById("nbr");
+  nbr.oninput = () => { document.getElementById("nbv").textContent = nbr.value + "%"; };
+  nbr.onchange = () => { night.brightness = +nbr.value; saveNight(); };
   const un = document.getElementById("unpair");
   un.onclick = async () => {
     if (!un.dataset.armed) { un.dataset.armed = 1; un.textContent = "Tap again to remove (it will show a new code)"; return; }

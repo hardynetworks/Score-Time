@@ -6,6 +6,7 @@ identical output on real panels, in the terminal simulator, and in PNG/GIF.
 """
 from __future__ import annotations
 
+import urllib.parse
 from datetime import datetime
 from typing import Any
 
@@ -205,4 +206,71 @@ def clock_screen(tz, note: str = "NO LIVE GAMES", width: int = 192) -> Image.Ima
     draw_text(img, width - text_width(note) - 4, 5, note, DIM)
     d = now.strftime("%a %b %d").upper()
     draw_text(img, width - text_width(d) - 4, 19, d, UPCOMING)
+    return img
+
+
+def qr_matrix(data: str) -> list[list[bool]] | None:
+    """QR modules for `data`, or None if the qrcode package is missing / too big for 32 rows."""
+    try:
+        import qrcode
+    except ImportError:
+        return None
+    q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0, box_size=1)
+    q.add_data(data)
+    q.make(fit=True)
+    m = q.get_matrix()
+    return m if len(m) + 2 <= 32 else None
+
+
+def pair_screen(link_url: str, code: str, width: int = 192) -> Image.Image:
+    """QR (opens the app and links this board) plus the typed fallback code."""
+    # Upper-case URL lets the QR use alphanumeric mode -> small enough for 32 rows.
+    m = qr_matrix(link_url.upper()) if link_url else None
+    if not m:
+        return message_screen("ENTER THIS CODE IN THE APP", big=code, width=width)
+    img = Image.new("RGB", (width, 32), BLACK)
+    n = len(m) + 2                        # 1-module light quiet zone each side
+    y0 = (32 - n) // 2
+    _fill(img, 2, y0, n, n, (200, 200, 200))   # light background, dark modules (normal QR polarity)
+    for r, row in enumerate(m):
+        for c, dark in enumerate(row):
+            if dark:
+                img.putpixel((3 + c, y0 + 1 + r), BLACK)
+    x = 2 + n + 6
+    draw_text(img, x, 2, "SCAN TO SET UP", UPCOMING)
+    draw_text(img, x, 13, "OR ENTER CODE", DIM)
+    draw_text(img, x + text_width("OR ENTER CODE") + 5, 13, code, WHITE)
+    host = urllib.parse.urlparse(link_url).netloc.upper()
+    draw_text(img, x, 24, host[: max(0, (width - x) // 6)], DIM)
+    return img
+
+
+def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.Image:
+    """Score alert animation, t = seconds since it started (see alerts.ALERT_SECONDS)."""
+    team, game, label = alert["team"], alert["game"], alert["label"]
+    color = led_safe(hex_rgb(team["color"]), 120)
+    fg = text_on(color)
+    img = Image.new("RGB", (width, 32), BLACK)
+    if t < 1.8:                                   # 1) flash the team color
+        on = int(t / 0.3) % 2 == 0
+        if on:
+            _fill(img, 0, 0, width, 32, color)
+        lw = text_width(label, 2)
+        draw_text(img, (width - lw) // 2, 9, label, fg if on else color, scale=2)
+        return img
+    if t < 6.0:                                   # 2) banner: team block + label + new score
+        bw = 46
+        _fill(img, 0, 0, bw, 32, color)
+        abbr = team["abbr"][:4]
+        sc = 2 if text_width(abbr, 2) <= bw - 4 else 1
+        draw_text(img, (bw - text_width(abbr, sc)) // 2, (32 - 7 * sc) // 2, abbr, fg, scale=sc)
+        x = bw + 6
+        sc = 2 if text_width(label, 2) <= width - x - 2 else 1
+        draw_text(img, x, 3 if sc == 2 else 6, label, WHITE, scale=sc)
+        a, h = game["away"], game["home"]
+        line = f"{a['abbr']} {a.get('score', '')}  {h['abbr']} {h.get('score', '')}"
+        draw_text(img, x, 22, line, LIVE)
+        return img
+    card = game_card(game, tz)                    # 3) hold the game on screen
+    img.paste(card, (max(0, (width - card.width) // 2), 0))
     return img
