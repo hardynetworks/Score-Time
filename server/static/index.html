@@ -96,6 +96,8 @@
     padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; opacity: 0; transition: .25s; pointer-events: none; z-index: 20; }
   .toast.show { opacity: 1; }
   .demo-banner { font-size: 12px; text-align: center; padding: 6px; background: #2b2410; color: var(--warn); }
+  .swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; }
+  .swatch.on { outline: 3px solid var(--accent); outline-offset: 2px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -271,6 +273,16 @@ async function demoApi(method, path, body) {
       settings: { brightness: 70, speed: 1, timezone: body.timezone } };
     demoState.devices.push(d); return d;
   }
+  if ((m = path.match(/^\/api\/me\/devices\/(\w+)\/messages(?:\/(\w+))?$/))) {   // custom messages (kept in this browser only)
+    const d = demoState.devices.find(x => x.id === m[1]); if (!d) throw new Error("display not found");
+    const ms = (d.settings.messages || []).filter(x => x.repeat);
+    if (method === "DELETE") { d.settings.messages = ms.filter(x => x.id !== m[2]); return JSON.parse(JSON.stringify(d)); }
+    const text = String(body.text || "").toUpperCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').split("").filter(c => c in FONT && c !== "\u00b0").join("").replace(/ {2,}/g, " ").trim().slice(0, 80);
+    if (!text) throw new Error("Type a message with letters or numbers.");
+    const msg = { id: Math.random().toString(16).slice(2, 10), text, color: body.color, repeat: !!body.repeat };
+    d.settings.messages = body.repeat ? ms.concat(msg) : ms;
+    return { message: msg, device: JSON.parse(JSON.stringify(d)) };
+  }
   if ((m = path.match(/^\/api\/me\/devices\/(\w+)(\/\w+)?$/))) {
     const d = demoState.devices.find(x => x.id === m[1]);
     if (!d) throw new Error("display not found");
@@ -422,20 +434,71 @@ async function deviceView(id, tab) {
   const dev = devs.find(d => d.id === id); if (!dev) return go("");
   setHeader(dev.name, true);
   $view.innerHTML = `${ledBlock()}
-    <div class="tabs">${[["games", "Live games"], ["leagues", "Sports & teams"], ["settings", "Settings"]].map(([k, l]) =>
+    <div class="tabs">${[["games", "Games"], ["leagues", "Teams"], ["messages", "Messages"], ["settings", "Settings"]].map(([k, l]) =>
       `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
   preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings);
   BOARD_TZ = dev.settings.timezone || undefined;
-  const refreshPreview = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id)]); preview && preview.set(g, i); };
+  const refreshPreview = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id)]); preview && preview.set(g, i, dev.settings.messages || []); };
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
   const el = document.getElementById("tab");
   if (tab === "games") return gamesTab(el, dev, saveSel);
   if (tab === "leagues") return leaguesTab(el, dev, saveSel);
+  if (tab === "messages") return messagesTab(el, dev);
   return settingsTab(el, dev, refreshPreview);
+}
+
+const MSG_COLORS = [["FFFFFF", "White"], ["FFC800", "Gold"], ["00BEFF", "Blue"], ["3CE070", "Green"], ["FF3C3C", "Red"], ["FF64C8", "Pink"]];
+const MSG_QUICK = ["DINNER'S READY", "GAME TIME!", "HAPPY BIRTHDAY!", "GO TEAM!", "BEDTIME"];
+function messagesTab(el, dev) {
+  const id = dev.id; let color = localStorage.getItem("st_msg_color") || "FFFFFF";
+  const saved = () => (dev.settings.messages || []).filter(m => m.repeat);
+  el.innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div><strong>Send a message to the board</strong><div class="muted">Up to 80 characters. The board shows capital letters, numbers and basic punctuation.</div></div>
+      <div style="position:relative"><input type="text" id="mt" maxlength="80" placeholder="HAPPY BIRTHDAY MOM!" autocomplete="off" style="width:100%;text-transform:uppercase;padding-right:52px">
+        <span id="mc" class="muted" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:12px">0/80</span></div>
+      <div class="chips">${MSG_QUICK.map(q => `<button class="chip" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+      <div class="row" style="gap:8px" role="radiogroup" aria-label="Color">${MSG_COLORS.map(([c, n]) =>
+        `<button class="swatch" data-c="${c}" title="${n}" aria-label="${n}" role="radio" style="background:#${c}"></button>`).join("")}</div>
+      <div class="row" style="gap:8px">
+        <button class="btn" id="mnow" style="flex:1">Show now</button>
+        <button class="btn ghost" id="mkeep" style="flex:1">Keep on board</button></div>
+      <div class="muted" style="font-size:12px"><b>Show now</b> scrolls it big across the whole board twice, even during a game. <b>Keep on board</b> adds it to the scroll until you delete it.</div>
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px">
+      <div><strong>On the board</strong></div><div id="mlist"></div></div>`;
+  const input = document.getElementById("mt"), count = document.getElementById("mc");
+  const paint = () => el.querySelectorAll("[data-c]").forEach(b => { b.classList.toggle("on", b.dataset.c === color); b.setAttribute("aria-checked", b.dataset.c === color); });
+  const list = () => {
+    const ms = saved(), out = document.getElementById("mlist");
+    out.innerHTML = ms.length ? ms.map(m => `<div class="row" style="justify-content:space-between;padding:6px 0;border-top:1px solid var(--line)">
+        <span style="color:#${esc(m.color)};font-weight:700;letter-spacing:.5px;word-break:break-word">${esc(m.text)}</span>
+        <button class="gmb" data-del="${esc(m.id)}">Delete</button></div>`).join("")
+      : `<div class="muted">No saved messages. Use <b>Keep on board</b> to add one to the scroll.</div>`;
+    out.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      const d = await api("DELETE", `/api/me/devices/${id}/messages/${b.dataset.del}`); Object.assign(dev, d);
+      preview && preview.set(preview.games || [], undefined, dev.settings.messages); list(); toast("Message removed");
+    });
+  };
+  input.oninput = () => { count.textContent = `${input.value.length}/80`; };
+  el.querySelectorAll("[data-q]").forEach(b => b.onclick = () => { input.value = b.dataset.q; input.oninput(); input.focus(); });
+  el.querySelectorAll("[data-c]").forEach(b => b.onclick = () => { color = b.dataset.c; localStorage.setItem("st_msg_color", color); paint(); });
+  const send = async repeat => {
+    if (!input.value.trim()) { toast("Type a message first"); input.focus(); return; }
+    try {
+      const r = await api("POST", `/api/me/devices/${id}/messages`, { text: input.value, color, repeat });
+      Object.assign(dev, r.device);
+      if (repeat) { preview && preview.set(preview.games || [], undefined, dev.settings.messages); list(); toast("Added to the board"); }
+      else { preview && preview.alerts.push(msgAlert(r.message)); toast(dev.online ? "Sent. It shows within a few seconds." : "Sent. It shows when the board is back online (within 10 minutes)."); }
+      input.value = ""; input.oninput();
+    } catch (e) { toast(e.message); }
+  };
+  document.getElementById("mnow").onclick = () => send(false);
+  document.getElementById("mkeep").onclick = () => send(true);
+  paint(); list();
 }
 
 function onBoardReason(g, sel) {

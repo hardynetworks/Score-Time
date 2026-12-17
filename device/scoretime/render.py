@@ -403,11 +403,44 @@ def league_card(label: str, color_hex: str) -> Image.Image:
     return img
 
 
+def message_card(msg: dict[str, Any]) -> Image.Image:
+    """A saved custom message, as a big colored card in the scroll."""
+    color = led_safe(hex_rgb(msg.get("color") or "FFFFFF"), 120)
+    text = msg.get("text") or ""
+    img = Image.new("RGB", (text_width(text, 2) + 4, 32), BLACK)
+    draw_text(img, 2, 9, text, color, scale=2)
+    return img
+
+
+ANNOUNCE_PX_PER_S = 60
+ANNOUNCE_PASSES = 2
+
+
+def announce_seconds(text: str, width: int = 192) -> float:
+    """How long a "show now" message holds the board: it scrolls across twice."""
+    return ANNOUNCE_PASSES * (width + text_width(text, 2)) / ANNOUNCE_PX_PER_S
+
+
+def announce_frame(msg: dict[str, Any], t: float, width: int = 192) -> Image.Image:
+    """A "show now" message: colored rails top and bottom, big text scrolling through."""
+    color = led_safe(hex_rgb(msg.get("color") or "FFFFFF"), 120)
+    text = msg.get("text") or ""
+    img = Image.new("RGB", (width, 32), BLACK)
+    on = t < 1.2 and int(t / 0.3) % 2 == 0          # quick flash of the rails to catch the eye
+    _fill(img, 0, 0, width, 3, color if t >= 1.2 or on else BLACK)
+    _fill(img, 0, 29, width, 3, color if t >= 1.2 or on else BLACK)
+    span = width + text_width(text, 2)
+    x = width - int(t * ANNOUNCE_PX_PER_S) % span
+    draw_text(img, x, 9, text, color, scale=2)
+    return img
+
+
 def build_strip(games: list[dict[str, Any]], tz, league_colors: dict[str, str], logos=None,
-                idle: dict[str, Any] | None = None) -> Image.Image:
-    """Concatenate cards (with league headers) into one wide image. `idle` adds
-    the between-games cards (next games, standings, clock + weather) at the end."""
-    parts: list[Image.Image] = []
+                idle: dict[str, Any] | None = None, messages: list[dict[str, Any]] | None = None) -> Image.Image:
+    """Concatenate cards (with league headers) into one wide image. Saved custom
+    messages go first; `idle` adds the between-games cards (next games,
+    standings, clock + weather) at the end."""
+    parts: list[Image.Image] = [message_card(m) for m in messages or [] if m.get("repeat") and m.get("text")]
     last_league = None
     for g in games:
         if g["league"] != last_league:
@@ -500,7 +533,10 @@ def pair_screen(link_url: str, code: str, width: int = 192) -> Image.Image:
 
 
 def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.Image:
-    """Score alert animation, t = seconds since it started (see alerts.ALERT_SECONDS)."""
+    """Score alert animation, t = seconds since it started (see alerts.ALERT_SECONDS).
+    Custom "show now" messages ride the same queue (kind "msg")."""
+    if alert.get("kind") == "msg":
+        return announce_frame(alert, t, width)
     team, game, label = alert["team"], alert["game"], alert["label"]
     color = led_safe(hex_rgb(team["color"]), 120)
     fg = text_on(color)

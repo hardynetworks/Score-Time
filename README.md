@@ -42,6 +42,7 @@ Leave out `SCORETIME_DEMO=1` (and use `--source espn` on the device) for real li
 ## Features
 
 - **Score alerts.** When a team you follow (or either team in a pinned game) scores, the board flashes the team color with TOUCHDOWN, FIELD GOAL, GOAL, RUN SCORES and so on, shows the new score, then holds that game for a few seconds. NBA and college basketball don't alert, because they score too often. You can switch alerts off per board in Settings. The virtual board has a **Test alert** button.
+- **Custom messages.** In the app's Messages tab, type up to 80 characters and pick a color. **Show now** scrolls it big across the whole board twice, even during a game (it waits up to 10 minutes for an offline board). **Keep on board** adds it to the regular scroll until you delete it (up to 10 per board).
 - **Night schedule.** Pick a time window in Settings to dim the board or turn the screen off. Windows can cross midnight and use the board's time zone.
 
 ## How setup works for an end user

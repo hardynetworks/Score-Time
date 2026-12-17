@@ -213,7 +213,12 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     sel, settings = json.loads(dev["selection"]), json.loads(dev["settings"])
     games = games_for_selection(sel)
     live = any(g["state"] == "in" for g in games)
-    out = {"paired": True, "games": games, "settings": settings, "poll_seconds": 15 if live else 30}
+    msgs = active_messages(settings)
+    settings = {k: v for k, v in settings.items() if k != "messages"}
+    out = {"paired": True, "games": games, "settings": settings, "messages": msgs,
+           "poll_seconds": 15 if live else 30}
+    if any(not m["repeat"] for m in msgs):
+        out["poll_seconds"] = 5          # a "show now" message should appear quickly
     if not live:
         out["idle"] = idle_for(sel, settings, games)
     return out
@@ -391,8 +396,10 @@ def _own_device(c, user_id: int, device_id: str) -> sqlite3.Row:
 
 def _device_out(row) -> dict[str, Any]:
     online = row["last_seen"] is not None and time.time() - row["last_seen"] < 180
+    settings = json.loads(row["settings"])
+    settings["messages"] = active_messages(settings)
     return {"id": row["id"], "name": row["name"], "online": online, "last_seen": row["last_seen"],
-            "selection": json.loads(row["selection"]), "settings": json.loads(row["settings"])}
+            "selection": json.loads(row["selection"]), "settings": settings}
 
 
 @app.get("/api/leagues")
@@ -604,6 +611,66 @@ def idle_preview(device_id: str, uid: int = Depends(current_user)):
         row = _own_device(c, uid, device_id)
     sel = json.loads(row["selection"])
     return idle_for(sel, json.loads(row["settings"]), games_for_selection(sel))
+
+
+# --------------------------------------------------------------------------- #
+# Custom messages ("HAPPY BIRTHDAY MOM", "DINNER'S READY")
+# --------------------------------------------------------------------------- #
+MSG_CHARS = set(" !\"#$%&'()*+,-./0123456789:=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+MSG_MAX = 10              # saved messages per board
+ONCE_SECONDS = 600        # a "show now" message is dropped if the board hasn't picked it up by then
+_SMART = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-",
+                        "\u2014": "-", "\u2026": "...", "\n": " ", "\t": " "})
+
+
+def clean_message(text: str) -> str:
+    """Upper-case and keep only what the LED font can draw (phone keyboards send curly quotes)."""
+    t = "".join(ch for ch in text.translate(_SMART).upper() if ch in MSG_CHARS)
+    return re.sub(r" {2,}", " ", t).strip()
+
+
+def active_messages(settings: dict[str, Any], now: float | None = None) -> list[dict[str, Any]]:
+    now = time.time() if now is None else now
+    return [m for m in settings.get("messages") or [] if m.get("repeat") or m.get("expires", 0) > now]
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=120)
+    color: str = Field(default="FFFFFF", pattern=r"^[0-9A-Fa-f]{6}$")
+    repeat: bool = False      # True = keep it in the scroll; False = show it once, right now
+
+
+@app.post("/api/me/devices/{device_id}/messages")
+def add_message(device_id: str, body: MessageIn, uid: int = Depends(current_user)):
+    text = clean_message(body.text)[:80]
+    if not text:
+        raise HTTPException(400, "Type a message with letters or numbers.")
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+        s = json.loads(row["settings"])
+        msgs = active_messages(s)
+        if body.repeat and sum(1 for m in msgs if m["repeat"]) >= MSG_MAX:
+            raise HTTPException(400, f"A board can keep {MSG_MAX} messages. Delete one first.")
+        now = time.time()
+        m = {"id": secrets.token_hex(4), "text": text, "color": body.color.upper(), "repeat": body.repeat,
+             "created": now}
+        if not body.repeat:
+            m["expires"] = now + ONCE_SECONDS
+        s["messages"] = (msgs + [m])[-(MSG_MAX + 5):]
+        c.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(s), device_id))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    return {"message": m, "device": _device_out(row)}
+
+
+@app.delete("/api/me/devices/{device_id}/messages/{msg_id}")
+def delete_message(device_id: str, msg_id: str, uid: int = Depends(current_user)):
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+        s = json.loads(row["settings"])
+        s["messages"] = [m for m in active_messages(s) if m["id"] != msg_id]
+        c.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(s), device_id))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    return _device_out(row)
 
 
 @app.get("/api/geocode")
