@@ -203,6 +203,20 @@ function tickerCard(quotes) {
     text(b, x, 22, chg, (+q.change_pct || 0) >= 0 ? [40, 220, 90] : C.RED); x += w + 10; });
   return b;
 }
+// ---- Sleeper fantasy (same as render.fantasy_card) ----
+function fantasyCard(f) {
+  const title = `FANTASY WK ${f.week ?? ""}  ${f.league || ""}`.trim();
+  const blocks = (f.pairs || []).map(pair => { const pts = pair.map(t => (+t.points).toFixed(2));
+    return [pair, pts, Math.max(...pair.map(t => tw(t.name))), Math.max(...pts.map(p => tw(p)))]; });
+  const b = makeBuf(Math.max(1, tw(title), blocks.reduce((s, [, , nw, pw]) => s + nw + pw + 6, 0) + 12 * Math.max(0, blocks.length - 1)));
+  text(b, 0, 1, title, C.UP); let x = 0;
+  blocks.forEach(([pair, pts, nw, pw]) => {
+    pair.forEach((t, i) => { const y = i ? 23 : 12, me = +pair[i].points, other = +pair[1 - i].points;
+      text(b, x, y, t.name, t.me ? C.LIVE : C.W);
+      text(b, x + nw + 6 + pw - tw(pts[i]), y, pts[i], me > other ? [40, 220, 90] : me < other ? C.RED : C.DIM); });
+    x += nw + pw + 18; });
+  return b;
+}
 // ---- custom messages (same as render.message_card / announce_frame) ----
 function messageCard(m) { const col = ledSafe(hexRgb(m.color || "FFFFFF"), 120), b = makeBuf(tw(m.text, 2) + 4); text(b, 2, 9, m.text, col, 2); return b; }
 const ANNOUNCE_PX_PER_S = 60, ANNOUNCE_PASSES = 2;
@@ -213,11 +227,12 @@ function announceBuf(m, t) {
   const span = 192 + tw(m.text, 2); text(b, 192 - Math.floor(t * ANNOUNCE_PX_PER_S) % span, 9, m.text, col, 2); return b;
 }
 function msgAlert(m) { return { kind: "msg", text: m.text, color: m.color, seconds: announceSeconds(m.text) }; }
-function buildStrip(games, logos = true, idle = null, messages = null, players = null, ticker = null) {
+function buildStrip(games, logos = true, idle = null, messages = null, players = null, ticker = null, fantasy = null) {
   if (games.length === 1 && "focus_team" in games[0]) return focusBuf(games[0], logos);
   const parts = (messages || []).filter(m => m.repeat && m.text).map(messageCard); let last = null;
   games.forEach(g => { if (g.league !== last) { parts.push(leagueCard(g.league_label, LEAGUE_COLORS[g.league])); last = g.league; } parts.push(gameCard(g, logos)); });
   (players || []).forEach(p => parts.push(playerCard(p, logos)));
+  if (fantasy && (fantasy.pairs || []).length) parts.push(fantasyCard(fantasy));
   if (ticker && ticker.length) parts.push(tickerCard(ticker));
   if (!games.some(g => g.state === "in")) parts.push(...idleCards(idle, logos));
   if (!parts.length) { const b = makeBuf(192); text(b, (192 - tw("NO GAMES SELECTED")) / 2 | 0, 12, "NO GAMES SELECTED", C.DIM); return b; }
@@ -279,14 +294,15 @@ function nightMode(settings) {
 class LedPreview {
   constructor(canvas) { this.c = canvas; canvas.width = 192 * SCALE; canvas.height = 32 * SCALE; this.ctx = canvas.getContext("2d");
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
-  set(games, idle, messages, players, ticker) {
+  set(games, idle, messages, players, ticker, fantasy) {
     if (idle !== undefined) this.idle = idle;
+    if (fantasy !== undefined) this.fantasy = fantasy;
     if (ticker !== undefined) this.ticker = ticker;
     if (players !== undefined) this.players = players;
     if (messages !== undefined) this.messages = messages;
     this.games = games;
     this.focusGame = games.length === 1 && "focus_team" in games[0] ? games[0] : null;
-    this.setStrip(buildStrip(games, this.logos !== false, this.idle, this.messages, this.players, (this.tickerAlways || !games.some(g => g.state === "in")) ? this.ticker : null));
+    this.setStrip(buildStrip(games, this.logos !== false, this.idle, this.messages, this.players, (this.tickerAlways || !games.some(g => g.state === "in")) ? this.ticker : null, this.fantasy));
     if (!this.onLogo) { this.onLogo = () => { if (this.games && this.strip === this.gamesStrip) this.set(this.games); }; LOGO_LISTENERS.add(this.onLogo); }
     this.gamesStrip = this.strip;
   }

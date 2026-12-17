@@ -274,6 +274,8 @@ async function demoApi(method, path, body) {
     demoState.devices.push(d); return d;
   }
   if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/(players|ticker)$/.test(path) || path.startsWith("/api/markets/")) return [];
+  if (/^\/api\/me\/devices\/\w+\/fantasy$/.test(path)) return null;
+  if (path.startsWith("/api/fantasy/")) throw new Error("Fantasy leagues need the live server (this is the offline demo).");
   if ((m = path.match(/^\/api\/me\/devices\/(\w+)\/messages(?:\/(\w+))?$/))) {   // custom messages (kept in this browser only)
     const d = demoState.devices.find(x => x.id === m[1]); if (!d) throw new Error("display not found");
     const ms = (d.settings.messages || []).filter(x => x.repeat);
@@ -442,14 +444,15 @@ async function deviceView(id, tab) {
   preview = new LedPreview(document.getElementById("led"));
   preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.tickerAlways = dev.settings.ticker?.when === "always";
   BOARD_TZ = dev.settings.timezone || undefined;
-  const refreshPreview = async () => { const [g, i, pl, tk] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id),
-      api("GET", `/api/me/devices/${id}/players`).catch(() => []), api("GET", `/api/me/devices/${id}/ticker`).catch(() => [])]);
-    preview && preview.set(g, i, dev.settings.messages || [], pl, tk); };
+  const refreshPreview = async () => { const [g, i, pl, tk, fx] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id),
+      api("GET", `/api/me/devices/${id}/players`).catch(() => []), api("GET", `/api/me/devices/${id}/ticker`).catch(() => []),
+      api("GET", `/api/me/devices/${id}/fantasy`).catch(() => null)]);
+    preview && preview.set(g, i, dev.settings.messages || [], pl, tk, fx); };
   refreshPreview(); timers.push(setInterval(refreshPreview, 15000));
   const saveSel = async () => { await api("PUT", `/api/me/devices/${id}/selection`, dev.selection); refreshPreview(); };
   const el = document.getElementById("tab");
   if (tab === "games") return gamesTab(el, dev, saveSel);
-  if (tab === "leagues") return leaguesTab(el, dev, saveSel);
+  if (tab === "leagues") return leaguesTab(el, dev, saveSel, refreshPreview);
   if (tab === "messages") return messagesTab(el, dev);
   return settingsTab(el, dev, refreshPreview);
 }
@@ -559,7 +562,7 @@ async function gamesTab(el, dev, saveSel) {
   draw();
 }
 
-async function leaguesTab(el, dev, saveSel) {
+async function leaguesTab(el, dev, saveSel, refreshPreview = () => {}) {
   const sel = dev.selection; sel.leagues ||= {};
   const teamCache = {};
   const draw = async () => {
@@ -602,6 +605,62 @@ async function leaguesTab(el, dev, saveSel) {
     });
     document.getElementById("hidefinal").onchange = async e => { sel.hide_final = e.target.checked; await saveSel(); };
     playersCard(el, sel, saveSel, teamCache);
+    fantasySettings(el, dev, refreshPreview);
+  };
+  draw();
+}
+
+function fantasySettings(el, dev, refreshPreview) {
+  const box = document.createElement("div");
+  box.className = "card"; box.style.cssText = "display:flex;flex-direction:column;gap:10px";
+  el.appendChild(box);
+  const save = async f => { const d = await api("PUT", `/api/me/devices/${dev.id}/settings`, { fantasy: f }); Object.assign(dev, d); refreshPreview(); draw(); };
+  let found = null, teams = null, pick = null;
+  const draw = () => {
+    const f = dev.settings.fantasy || {};
+    const head = `<div><strong>Fantasy football</strong><div class="muted">Your Sleeper league's matchups on the board, with live points on game days.</div></div>`;
+    if (f.league_id && !pick) {
+      box.innerHTML = `${head}
+        <div class="row" style="justify-content:space-between"><span><b>${esc(f.league_name)}</b><div class="muted">Your team: ${esc(f.team_name || "not set")}</div></span>
+          <button class="gmb" id="fxoff">Remove</button></div>
+        <div class="row" style="justify-content:space-between"><span class="muted">Show</span>
+          <div class="seg" style="width:250px">${[["mine", "My matchup"], ["all", "Whole league"]].map(([v, l]) => `<button data-fs="${v}" class="${(f.show || "mine") === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
+        <div class="muted" style="font-size:12px">Scores from Sleeper. ESPN and Yahoo fantasy leagues need a login, so only Sleeper works for now.</div>`;
+      box.querySelector("#fxoff").onclick = () => save({ league_id: "" });
+      box.querySelectorAll("[data-fs]").forEach(b => b.onclick = () => save({ ...f, show: b.dataset.fs }));
+      return;
+    }
+    box.innerHTML = `${head}
+      <div class="row"><input type="text" id="fxu" placeholder="Your Sleeper username" autocapitalize="off" autocomplete="off" value="${esc(f.username || "")}" style="flex:1">
+        <button class="gmb" id="fxgo" type="button">Find leagues</button></div>
+      <div id="fxres" style="display:flex;flex-direction:column;gap:6px"></div>`;
+    const res = box.querySelector("#fxres");
+    const showLeagues = () => {
+      if (!found) return;
+      res.innerHTML = found.leagues.length ? `<div class="muted">Pick your league</div>` + found.leagues.map((l, i) =>
+        `<button class="team" data-fl="${i}"><span style="flex:1;text-align:left">${esc(l.name)}</span><span class="muted">${esc(l.season || "")} · ${l.teams || "?"} teams</span></button>`).join("")
+        : `<div class="muted">${esc(found.user.name)} has no NFL leagues this season or last.</div>`;
+      res.querySelectorAll("[data-fl]").forEach(b => b.onclick = async () => {
+        pick = found.leagues[+b.dataset.fl]; res.innerHTML = `<span class="muted">Loading teams…</span>`;
+        try { teams = await api("GET", `/api/fantasy/sleeper/leagues/${pick.league_id}/teams`); } catch (e) { res.innerHTML = `<span class="muted">${esc(e.message)}</span>`; return; }
+        res.innerHTML = `<div class="muted">Which team is yours?</div>` + teams.map((t, i) =>
+          `<button class="team" data-ft="${i}"><span style="flex:1;text-align:left">${esc(t.name)}</span><span class="muted">${esc(t.owner)} · ${esc(t.record)}</span></button>`).join("");
+        res.querySelectorAll("[data-ft]").forEach(b2 => b2.onclick = async () => {
+          const t = teams[+b2.dataset.ft], p = pick; pick = null;
+          await save({ league_id: p.league_id, league_name: p.name, roster_id: t.roster_id, team_name: t.name,
+                       username: box.querySelector("#fxu")?.value.trim() || "", show: "mine" });
+          toast("Fantasy league added");
+        });
+      });
+    };
+    const find = async () => {
+      const u = box.querySelector("#fxu").value.trim(); if (!u) return;
+      res.innerHTML = `<span class="muted">Looking up…</span>`;
+      try { found = await api("GET", `/api/fantasy/sleeper/leagues?username=${encodeURIComponent(u)}`); showLeagues(); }
+      catch (e) { res.innerHTML = `<span class="muted">${esc(e.message)}</span>`; }
+    };
+    box.querySelector("#fxgo").onclick = find;
+    box.querySelector("#fxu").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); find(); } };
   };
   draw();
 }
