@@ -8,10 +8,10 @@ Two kinds of clients:
   * the phone web app (static/index.html)  -> /api/me/...   (Bearer user token)
   * LED devices                            -> /api/device/... (X-Device-Id/Secret)
 
-ACCOUNTS ARE A MOCKUP: /api/auth/anon hands out a random bearer token that the
-web app keeps in localStorage. Before real users, swap in proper auth
-(e.g. Supabase Auth, Clerk, Auth0, or email magic links) - only `current_user`
-needs to change.
+Accounts: email + password (scrypt-hashed), session in an HttpOnly cookie.
+Boards link to an account either by typing the 6-character pair code, or by
+scanning the QR the board shows, which opens /L/<claim token> in the app.
+The board only ever sends the SHA-256 of that token, and never sees a password.
 """
 from __future__ import annotations
 
@@ -21,12 +21,14 @@ import os
 import secrets
 import sqlite3
 import sys
+import re
 import time
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -38,6 +40,7 @@ import espn       # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
 DEMO = os.environ.get("SCORETIME_DEMO") == "1"
+PUBLIC_URL = os.environ.get("SCORETIME_PUBLIC_URL", "https://scores.hardynetworks.net").rstrip("/")
 PAIR_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"   # no 0/O, 1/I, 5/S, 8/B, 2/Z lookalikes
 
 app = FastAPI(title="Score Time API", version="0.1")
@@ -49,10 +52,14 @@ cache = espn.ScoreCache()
 # --------------------------------------------------------------------------- #
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, created REAL NOT NULL);
+  id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  pw_hash TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created REAL NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, hardware_id TEXT, model TEXT,
-  pair_code TEXT UNIQUE, user_id INTEGER REFERENCES users(id),
+  pair_code TEXT UNIQUE, claim_hash TEXT UNIQUE, user_id INTEGER REFERENCES users(id),
   name TEXT DEFAULT 'My Score Time',
   selection TEXT NOT NULL DEFAULT '{"leagues":{},"pinned":[],"hide_final":false}',
   settings TEXT NOT NULL DEFAULT '{"brightness":70,"speed":1,"timezone":null}',
@@ -127,9 +134,13 @@ def _check_league(league: str):
 # --------------------------------------------------------------------------- #
 # Device API
 # --------------------------------------------------------------------------- #
+HEX64 = r"^[0-9a-f]{64}$"
+
+
 class RegisterIn(BaseModel):
     hardware_id: str = Field(max_length=64)
     model: str = Field(default="", max_length=64)
+    claim_hash: str | None = Field(default=None, pattern=HEX64)   # sha256 of the QR claim token
 
 
 @app.post("/api/device/register")
@@ -139,8 +150,11 @@ def device_register(body: RegisterIn):
     secret = secrets.token_urlsafe(32)
     with db() as c:
         code = _new_pair_code(c)
-        c.execute("INSERT INTO devices (id, secret_hash, hardware_id, model, pair_code, created) VALUES (?,?,?,?,?,?)",
-                  (device_id, _h(secret), body.hardware_id, body.model, code, time.time()))
+        if body.claim_hash and c.execute("SELECT 1 FROM devices WHERE claim_hash=?", (body.claim_hash,)).fetchone():
+            raise HTTPException(409, "claim token already used")
+        c.execute("INSERT INTO devices (id, secret_hash, hardware_id, model, pair_code, claim_hash, created) "
+                  "VALUES (?,?,?,?,?,?,?)",
+                  (device_id, _h(secret), body.hardware_id, body.model, code, body.claim_hash, time.time()))
     return {"device_id": device_id, "device_secret": secret}
 
 
@@ -153,10 +167,28 @@ def current_device(x_device_id: str = Header(...), x_device_secret: str = Header
         return row
 
 
+class ClaimHashIn(BaseModel):
+    claim_hash: str = Field(pattern=HEX64)
+
+
+@app.post("/api/device/claim-hash")
+def device_set_claim_hash(body: ClaimHashIn, dev: sqlite3.Row = Depends(current_device)):
+    """An unpaired board sets a fresh QR claim token (e.g. after being removed from an account)."""
+    if dev["user_id"] is not None:
+        raise HTTPException(409, "already linked")
+    with db() as c:
+        try:
+            c.execute("UPDATE devices SET claim_hash=? WHERE id=?", (body.claim_hash, dev["id"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "claim token already used")
+    return {"ok": True}
+
+
 @app.get("/api/device/feed")
 def device_feed(dev: sqlite3.Row = Depends(current_device)):
     if dev["user_id"] is None:
-        return {"paired": False, "pair_code": dev["pair_code"], "poll_seconds": 5}
+        return {"paired": False, "pair_code": dev["pair_code"], "has_claim": bool(dev["claim_hash"]),
+                "link_base": PUBLIC_URL + "/L/", "poll_seconds": 5}
     sel = json.loads(dev["selection"])
     games = games_for_selection(sel)
     live = any(g["state"] == "in" for g in games)
@@ -167,21 +199,123 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
 # --------------------------------------------------------------------------- #
 # User API (phone web app)
 # --------------------------------------------------------------------------- #
-@app.post("/api/auth/anon")
-def auth_anon():
+# --------------------------------------------------------------------------- #
+# Accounts
+# --------------------------------------------------------------------------- #
+SESSION_COOKIE = "st_session"
+SESSION_DAYS = 60
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
+_fails: dict[str, deque] = defaultdict(deque)   # brute-force guard, per IP and per email
+
+
+def _hash_pw(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${dk.hex()}"
+
+
+def _check_pw(pw: str, stored: str) -> bool:
+    try:
+        _, salt, dk = stored.split("$")
+        got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1, dklen=32)
+        return secrets.compare_digest(got.hex(), dk)
+    except ValueError:
+        return False
+
+
+def _throttled(*keys: str, limit=8, window=600) -> bool:
+    now = time.time()
+    for k in keys:
+        q = _fails[k]
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            return True
+    return False
+
+
+def _fail(*keys: str):
+    for k in keys:
+        _fails[k].append(time.time())
+
+
+def _start_session(resp: Response, request: Request, user_id: int):
     token = secrets.token_urlsafe(32)
+    now = time.time()
     with db() as c:
-        c.execute("INSERT INTO users (token_hash, created) VALUES (?,?)", (_h(token), time.time()))
-    return {"token": token}
+        c.execute("DELETE FROM sessions WHERE expires < ?", (now,))
+        c.execute("INSERT INTO sessions VALUES (?,?,?,?)", (_h(token), user_id, now, now + SESSION_DAYS * 86400))
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
+                    secure=https, samesite="lax", path="/")
 
 
-def current_user(authorization: str = Header(...)) -> int:
-    token = authorization.removeprefix("Bearer ").strip()
+class CredsIn(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=8, max_length=200)
+
+
+@app.post("/api/auth/signup")
+def signup(body: CredsIn, request: Request, response: Response):
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid email address.")
+    ip = request.client.host if request.client else "?"
+    if _throttled("signup:" + ip, limit=20, window=3600):
+        raise HTTPException(429, "Too many sign-ups from here. Try again later.")
+    _fail("signup:" + ip)
     with db() as c:
-        row = c.execute("SELECT id FROM users WHERE token_hash=?", (_h(token),)).fetchone()
-    if not row:
-        raise HTTPException(401, "sign in again")
-    return row["id"]
+        try:
+            cur = c.execute("INSERT INTO users (email, pw_hash, created) VALUES (?,?,?)",
+                            (email, _hash_pw(body.password), time.time()))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "That email already has an account. Log in instead.")
+        uid = cur.lastrowid
+    _start_session(response, request, uid)
+    return {"email": email}
+
+
+@app.post("/api/auth/login")
+def login(body: CredsIn, request: Request, response: Response):
+    email = body.email.strip().lower()
+    ip = request.client.host if request.client else "?"
+    keys = ("ip:" + ip, "email:" + email)
+    if _throttled(*keys):
+        raise HTTPException(429, "Too many attempts. Wait a few minutes and try again.")
+    with db() as c:
+        row = c.execute("SELECT id, pw_hash FROM users WHERE email=?", (email,)).fetchone()
+    if not row or not _check_pw(body.password, row["pw_hash"]):
+        _fail(*keys)
+        raise HTTPException(401, "Wrong email or password.")
+    _start_session(response, request, row["id"])
+    return {"email": email}
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response, st_session: str | None = Cookie(default=None)):
+    if st_session:
+        with db() as c:
+            c.execute("DELETE FROM sessions WHERE token_hash=?", (_h(st_session),))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+def current_user(st_session: str | None = Cookie(default=None),
+                 authorization: str | None = Header(default=None)) -> int:
+    token = st_session or (authorization or "").removeprefix("Bearer ").strip()
+    if token:
+        with db() as c:
+            row = c.execute("SELECT user_id FROM sessions WHERE token_hash=? AND expires>?",
+                            (_h(token), time.time())).fetchone()
+        if row:
+            return row["user_id"]
+    raise HTTPException(401, "Please log in.")
+
+
+@app.get("/api/auth/me")
+def me(uid: int = Depends(current_user)):
+    with db() as c:
+        return {"email": c.execute("SELECT email FROM users WHERE id=?", (uid,)).fetchone()["email"]}
 
 
 def _own_device(c, user_id: int, device_id: str) -> sqlite3.Row:
@@ -235,15 +369,48 @@ def my_devices(uid: int = Depends(current_user)):
 
 
 @app.post("/api/me/devices/claim")
-def claim(body: ClaimIn, uid: int = Depends(current_user)):
+def claim(body: ClaimIn, request: Request, uid: int = Depends(current_user)):
     code = body.code.strip().upper()
+    ip = request.client.host if request.client else "?"
+    if _throttled("claim:" + ip, limit=15):
+        raise HTTPException(429, "Too many wrong codes. Wait a few minutes.")
     with db() as c:
         row = c.execute("SELECT * FROM devices WHERE pair_code=? AND user_id IS NULL", (code,)).fetchone()
         if not row:
+            _fail("claim:" + ip)
             raise HTTPException(404, "That code didn't match a display. Check the code on the LED screen.")
         settings = json.loads(row["settings"])
         settings["timezone"] = body.timezone
-        c.execute("UPDATE devices SET user_id=?, pair_code=NULL, name=?, settings=? WHERE id=?",
+        c.execute("UPDATE devices SET user_id=?, pair_code=NULL, claim_hash=NULL, name=?, settings=? WHERE id=?",
+                  (uid, body.name, json.dumps(settings), row["id"]))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (row["id"],)).fetchone()
+    return _device_out(row)
+
+
+class LinkIn(BaseModel):
+    token: str = Field(min_length=8, max_length=64)
+    name: str = Field(default="My Score Time", max_length=40)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+@app.post("/api/me/devices/link")
+def link(body: LinkIn, request: Request, uid: int = Depends(current_user)):
+    """Claim a board from the QR it shows (/L/<token>). 404 until the board has come online."""
+    ip = request.client.host if request.client else "?"
+    if _throttled("link:" + ip, limit=30):
+        raise HTTPException(429, "Too many attempts. Wait a few minutes.")
+    with db() as c:
+        row = c.execute("SELECT * FROM devices WHERE claim_hash=?", (_h(body.token.strip().upper()),)).fetchone()
+        if not row:
+            _fail("link:" + ip)
+            raise HTTPException(404, "Your board isn't online yet. Leave this page open and it will link as soon as it connects.")
+        if row["user_id"] is not None:
+            if row["user_id"] == uid:
+                return _device_out(row)
+            raise HTTPException(409, "This board is already linked to another account.")
+        settings = json.loads(row["settings"])
+        settings["timezone"] = body.timezone
+        c.execute("UPDATE devices SET user_id=?, pair_code=NULL, claim_hash=NULL, name=?, settings=? WHERE id=?",
                   (uid, body.name, json.dumps(settings), row["id"]))
         row = c.execute("SELECT * FROM devices WHERE id=?", (row["id"],)).fetchone()
     return _device_out(row)
@@ -318,6 +485,19 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 @app.get("/")
 def index():
+    return FileResponse(HERE / "static" / "index.html")
+
+
+@app.get("/L/{token}")
+@app.get("/l/{token}")
+def link_page(token: str):
+    """Target of the QR code a board shows; the app reads the token from the path."""
+    return FileResponse(HERE / "static" / "index.html")
+
+
+@app.get("/login")
+@app.get("/signup")
+def auth_pages():
     return FileResponse(HERE / "static" / "index.html")
 
 

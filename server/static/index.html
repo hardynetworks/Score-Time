@@ -71,7 +71,7 @@
     border: 1px solid transparent; text-align: left; font-size: 13px; font-weight: 600; }
   .team.on { border-color: var(--accent); background: #222b14; }
   .team .sw { width: 14px; height: 14px; border-radius: 4px; flex: none; }
-  input[type=text], input[type=search], select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
+  input[type=text], input[type=search], input[type=email], input[type=password], select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
     color: var(--text); border-radius: 10px; padding: 11px 12px; font: inherit; }
   input.code { font: 700 28px/1 ui-monospace, Menlo, monospace; letter-spacing: 10px; text-align: center; text-transform: uppercase; }
   input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -104,7 +104,7 @@
 <main id="view"></main>
 <div class="toast" id="toast"></div>
 
-<script src="static/led.js"></script>
+<script src="/static/led.js"></script>
 <script>
 /* ======================================================================= *
  * Score Time phone web app. Talks to the FastAPI backend in ../app.py.
@@ -115,13 +115,14 @@
 
 // ---------------------------------------------------------------- API ---
 let DEMO = false;
-let TOKEN = null;
-try { TOKEN = localStorage.getItem("tb_token"); } catch (e) {}
+let ME = null;            // {email} once logged in
+const ss = { get: k => { try { return sessionStorage.getItem(k); } catch (e) { return null; } },
+             set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) {} } };
 
 async function api(method, path, body) {
   if (DEMO) return demoApi(method, path, body);
   const res = await fetch(path, {
-    method, headers: { "Content-Type": "application/json", ...(TOKEN ? { Authorization: "Bearer " + TOKEN } : {}) },
+    method, headers: { "Content-Type": "application/json" }, credentials: "same-origin",
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
@@ -136,17 +137,18 @@ async function boot() {
   try {
     const h = await fetch("/healthz", { cache: "no-store" });
     if (!h.ok || !(h.headers.get("content-type") || "").includes("json")) throw 0;
-    if (!TOKEN) {
-      TOKEN = (await api("POST", "/api/auth/anon")).token;
-      try { localStorage.setItem("tb_token", TOKEN); } catch (e) {}
-    }
-    await api("GET", "/api/me/devices");
+    try { ME = await api("GET", "/api/auth/me"); } catch (e) { ME = null; }
   } catch (e) {
     DEMO = true;
     document.getElementById("demoBanner").classList.remove("hidden");
   }
   LEAGUES = await api("GET", "/api/leagues");
   LEAGUES.forEach(l => LEAGUE_COLORS[l.key] = l.color);
+  // QR codes on boards open /L/<token>; /login and /signup are plain entry points
+  const lm = location.pathname.match(/^\/l\/([A-Za-z0-9]{8,64})$/i);
+  if (lm) ss.set("st_link", lm[1].toUpperCase());
+  const p = location.pathname.toLowerCase();
+  if (!DEMO && p !== "/") history.replaceState(null, "", "/" + (p === "/signup" ? "#signup" : location.hash));
   route();
 }
 
@@ -273,7 +275,7 @@ const $view = document.getElementById("view");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200); }
 let preview = null, timers = [];
-function cleanup() { if (preview) preview.stop(); preview = null; timers.forEach(clearInterval); timers = []; }
+function cleanup() { if (preview) preview.stop(); preview = null; timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; }
 function setHeader(title, back) { document.getElementById("title").textContent = title; document.getElementById("backBtn").classList.toggle("hidden", !back); }
 document.getElementById("backBtn").onclick = () => history.back();
 window.addEventListener("hashchange", route);
@@ -283,6 +285,8 @@ async function route() {
   cleanup();
   const h = location.hash.slice(1);
   try {
+    if (!DEMO && !ME) return authView(h === "signup" ? "signup" : "login");
+    if (ss.get("st_link")) return linkView(ss.get("st_link"));
     if (!h) return await homeView();
     if (h === "add") return addView();
     const m = h.match(/^d\/(\w+)(?:\/(\w+))?$/);
@@ -292,6 +296,57 @@ async function route() {
 }
 
 function ledBlock() { return `<div class="led-wrap"><canvas class="led" id="led"></canvas></div>`; }
+
+function authView(mode) {
+  const sign = mode === "signup";
+  setHeader(sign ? "Create your account" : "Log in", false);
+  const linking = !!ss.get("st_link");
+  $view.innerHTML = `
+    ${linking ? `<div class="card"><strong>Almost done.</strong><div class="muted">${sign ? "Create an account" : "Log in"} and your board will link to it.</div></div>` : ""}
+    <form class="card" id="authForm" style="display:flex;flex-direction:column;gap:14px">
+      <label class="field">Email<input type="email" id="email" autocomplete="email" required></label>
+      <label class="field">Password${sign ? " (8+ characters)" : ""}
+        <input type="password" id="pw" autocomplete="${sign ? "new-password" : "current-password"}" minlength="8" required></label>
+      <button class="btn" type="submit">${sign ? "Create account" : "Log in"}</button>
+      <div class="muted" id="authErr" role="alert"></div>
+    </form>
+    <p class="muted" style="text-align:center">${sign ? `Already have an account? <a href="#login" style="color:var(--accent)">Log in</a>`
+      : `New here? <a href="#signup" style="color:var(--accent)">Create an account</a>`}</p>`;
+  document.getElementById("authForm").onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    try {
+      ME = await api("POST", sign ? "/api/auth/signup" : "/api/auth/login",
+        { email: document.getElementById("email").value, password: document.getElementById("pw").value });
+      location.hash = ""; route();
+    } catch (err) { document.getElementById("authErr").textContent = err.message; btn.disabled = false; }
+  };
+}
+
+function linkView(token) {
+  setHeader("Linking your board", false);
+  $view.innerHTML = `
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <label class="field">Name this board<input type="text" id="lname" value="Living Room" maxlength="40"></label>
+      <div class="row"><span class="dot" id="ldot" style="background:var(--warn)"></span><span id="lmsg">Looking for your board…</span></div>
+      <button class="btn ghost" id="lcancel" type="button">Cancel</button>
+    </div>
+    <p class="muted">Your board links as soon as it's online. That can take a minute after you pick your Wi-Fi.</p>`;
+  let tries = 0;
+  const attempt = async () => {
+    try {
+      const d = await api("POST", "/api/me/devices/link", { token, name: document.getElementById("lname").value || "My Score Time",
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      ss.set("st_link", null); toast("Board linked"); location.hash = "#d/" + d.id + "/leagues"; return;
+    } catch (e) {
+      document.getElementById("lmsg").textContent = e.message;
+      if (/already linked|Too many/.test(e.message) || ++tries > 60) { ss.set("st_link", null); return; }
+    }
+    timers.push(setTimeout(attempt, 5000));
+  };
+  document.getElementById("lcancel").onclick = () => { ss.set("st_link", null); location.hash = ""; route(); };
+  attempt();
+}
 
 async function homeView() {
   setHeader("Score Time", false);
@@ -308,8 +363,11 @@ async function homeView() {
       </button>`).join("") : `<div class="card empty">No displays yet.<br>Plug in your board and add it here.</div>`}
     <button class="btn" onclick="go('add')">+ Add a display</button>
     <p class="muted" style="text-align:center">Scores update about every 15 seconds during live games.<br>
+      ${ME ? `Signed in as ${esc(ME.email)} · <button id="logout" style="color:var(--accent);padding:0">Log out</button><br>` : ""}
       No board yet? Open the <a href="/demo" target="_blank" rel="noopener" style="color:var(--accent)">virtual board</a> on a computer and add it here.</p>`;
   $view.querySelectorAll("[data-dev]").forEach(el => el.onclick = () => go("d/" + el.dataset.dev));
+  const lo = document.getElementById("logout");
+  if (lo) lo.onclick = async () => { await api("POST", "/api/auth/logout"); ME = null; route(); };
   const first = devs[0];
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
@@ -323,9 +381,9 @@ function addView() {
   setHeader("Add a display", true);
   $view.innerHTML = `
     <div class="card steps">
-      <div class="step"><div><strong>Plug in the board.</strong><div class="muted">If it has never been online, it scrolls “WIFI SETUP: JOIN 'ScoreTime-XXXX'”.</div></div></div>
-      <div class="step"><div><strong>Join that Wi-Fi on this phone.</strong><div class="muted">A setup page opens by itself (or go to <b>http://10.41.0.1</b>). Pick your home Wi-Fi and type its password.</div></div></div>
-      <div class="step"><div><strong>Come back here.</strong><div class="muted">Your phone reconnects to your home Wi-Fi, and the board shows a 6-letter code.</div></div></div>
+      <div class="step"><div><strong>Plug in the board.</strong><div class="muted">If it has never been online, it scrolls the name and password of its setup Wi-Fi, such as “ScoreTime-1234”.</div></div></div>
+      <div class="step"><div><strong>Join that Wi-Fi on this phone.</strong><div class="muted">A setup page opens by itself (or go to <b>http://10.42.0.1</b>). Pick your home Wi-Fi and type its password.</div></div></div>
+      <div class="step"><div><strong>Scan the QR code on the board.</strong><div class="muted">Once it's online, the board shows a QR code. Scanning it links the board to this account. Or type the 6-character code next to it below.</div></div></div>
     </div>
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <label class="field">Code on the LED screen

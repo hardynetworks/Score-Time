@@ -30,9 +30,10 @@
 <div class="case"><canvas id="led" aria-label="Simulated 192 by 32 LED scoreboard"></canvas></div>
 
 <div class="pair hidden" id="pairBox">
-  This virtual board isn't linked to an account yet. In the phone app, tap <strong>Add a display</strong> and enter:
+  This virtual board isn't linked to an account yet.
+  <div style="margin:12px 0"><a class="btn primary" id="linkBtn" href="/" target="_blank" rel="noopener">Link to my account</a></div>
+  Or in the app on another device, tap <strong>Add a display</strong> and enter
   <b id="code">------</b>
-  <a class="btn primary" href="/#add" target="_blank" rel="noopener">Open the phone app</a>
 </div>
 
 <div class="bar">
@@ -43,7 +44,7 @@
   <button id="reset" type="button">Reset board</button>
 </div>
 
-<script src="static/led.js"></script>
+<script src="/static/led.js"></script>
 <script>
 {
   // This page behaves exactly like a Raspberry Pi board: it registers, shows a
@@ -55,6 +56,7 @@
   try { creds = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
 
   preview.setStrip(messageBuf("SCORE TIME", null));
+  fetch("/api/leagues").then(r => r.json()).then(ls => ls.forEach(l => LEAGUE_COLORS[l.key] = l.color)).catch(() => {});
 
   async function j(path, opts = {}) {
     const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
@@ -62,10 +64,18 @@
     return r.json();
   }
 
+  // Same QR-link scheme as a Pi: a random claim token, of which the server only gets the SHA-256.
+  const ALPHA = "ACDEFHJKLMNPQRTUVWXY34679";
+  function newToken() { const a = crypto.getRandomValues(new Uint8Array(12)); return [...a].map(x => ALPHA[x % ALPHA.length]).join(""); }
+  async function sha256hex(t) { const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+    return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join(""); }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(creds)); } catch (e) {} }
+
   async function register() {
-    const hw = "web-" + Math.random().toString(16).slice(2, 10);
-    creds = await j("/api/device/register", { method: "POST", body: JSON.stringify({ hardware_id: hw, model: "virtual" }) });
-    try { localStorage.setItem(KEY, JSON.stringify(creds)); } catch (e) {}
+    const hw = "web-" + Math.random().toString(16).slice(2, 10), token = newToken();
+    const r = await j("/api/device/register", { method: "POST",
+      body: JSON.stringify({ hardware_id: hw, model: "virtual", claim_hash: await sha256hex(token) }) });
+    creds = { ...r, token }; save();
   }
 
   function status(ok, msg) { $("dot").className = "dot " + (ok ? "ok" : "bad"); $("status").textContent = msg; }
@@ -80,6 +90,12 @@
       if (!feed.paired) {
         $("pairBox").classList.remove("hidden"); $("pick").classList.add("hidden");
         $("code").textContent = feed.pair_code;
+        if (!feed.has_claim) {          // e.g. it was removed from an account: make a fresh link token
+          creds.token = newToken(); save();
+          await j("/api/device/claim-hash", { method: "POST", body: JSON.stringify({ claim_hash: await sha256hex(creds.token) }),
+            headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } });
+        }
+        $("linkBtn").href = "/L/" + creds.token;
         preview.setStrip(messageBuf("ENTER THIS CODE IN THE APP", feed.pair_code));
         status(true, "Waiting to be paired"); $("count").textContent = "";
       } else {

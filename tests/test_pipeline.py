@@ -49,10 +49,12 @@ def test_pairing_flow():
     h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
     feed = c.get("/api/device/feed", headers=h).json()
     assert feed["paired"] is False and len(feed["pair_code"]) == 6
-    tok = c.post("/api/auth/anon").json()["token"]
-    auth = {"Authorization": "Bearer " + tok}
-    assert c.post("/api/me/devices/claim", json={"code": "nope00"}, headers=auth).status_code == 404
-    d = c.post("/api/me/devices/claim", json={"code": feed["pair_code"].lower()}, headers=auth).json()
+    assert c.get("/api/me/devices").status_code == 401
+    assert c.post("/api/auth/signup", json={"email": "a@b.co", "password": "short"}).status_code == 422
+    assert c.post("/api/auth/signup", json={"email": "Fan@Example.com", "password": "goteam1234"}).status_code == 200
+    auth = {}
+    assert c.post("/api/me/devices/claim", json={"code": "nope00"}).status_code == 404
+    d = c.post("/api/me/devices/claim", json={"code": feed["pair_code"].lower()}).json()
     c.put(f"/api/me/devices/{d['id']}/selection", json={"leagues": {"nba": {"mode": "all"}}}, headers=auth)
     feed = c.get("/api/device/feed", headers=h).json()
     assert feed["paired"] and {g["league"] for g in feed["games"]} == {"nba"}
@@ -68,3 +70,38 @@ def test_real_espn_fixtures_parse():
         games = espn.normalize_scoreboard(lg, raw, tz)
         assert games and all(g["home"]["abbr"] and g["away"]["abbr"] for g in games)
         assert render.build_strip(games, tz, {}).height == 32
+
+
+def test_login_and_qr_link():
+    import hashlib
+    from fastapi.testclient import TestClient
+    import app as server
+    phone = TestClient(server.app)
+    assert phone.post("/api/auth/signup", json={"email": "qr@example.com", "password": "goteam1234"}).status_code == 200
+    assert phone.post("/api/auth/signup", json={"email": "QR@example.com", "password": "goteam1234"}).status_code == 409
+    phone.post("/api/auth/logout")
+    assert phone.get("/api/auth/me").status_code == 401
+    assert phone.post("/api/auth/login", json={"email": "qr@example.com", "password": "wrongpass1"}).status_code == 401
+    assert phone.post("/api/auth/login", json={"email": "qr@example.com", "password": "goteam1234"}).status_code == 200
+    assert phone.get("/api/auth/me").json()["email"] == "qr@example.com"
+
+    token = "K7QAP4XM9TRW"
+    # phone gets there before the board is online -> 404, then board registers
+    assert phone.post("/api/me/devices/link", json={"token": token}).status_code == 404
+    board = TestClient(server.app)
+    dev = board.post("/api/device/register", json={"hardware_id": "pi-qr",
+                     "claim_hash": hashlib.sha256(token.encode()).hexdigest()}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    feed = board.get("/api/device/feed", headers=h).json()
+    assert feed["has_claim"] and feed["link_base"].endswith("/L/")
+    d = phone.post("/api/me/devices/link", json={"token": token.lower(), "name": "Den"}).json()
+    assert d["name"] == "Den"
+    assert board.get("/api/device/feed", headers=h).json()["paired"] is True
+    # someone else can't steal it with the same token
+    other = TestClient(server.app)
+    other.post("/api/auth/signup", json={"email": "x@example.com", "password": "goteam1234"})
+    assert other.post("/api/me/devices/link", json={"token": token}).status_code == 404
+    # after removal the board can set a new claim token
+    phone.delete(f"/api/me/devices/{d['id']}")
+    assert board.post("/api/device/claim-hash", headers=h,
+                      json={"claim_hash": hashlib.sha256(b"NEWTOKEN1234").hexdigest()}).status_code == 200
