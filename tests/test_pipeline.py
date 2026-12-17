@@ -376,3 +376,17 @@ def test_idle_settings_and_feed(monkeypatch):
     assert c.get(f"/api/me/devices/{d['id']}/idle").json()["weather"]["units"] == "C"
     r = c.put(url, json={"weather": {"lat": None, "lon": None}}).json()
     assert r["settings"]["weather"] == {}
+
+
+def test_render_loop_runs_demo(tmp_path):
+    """Drive the real frame loop for a few hundred frames (scrolling strip, wrap-around)."""
+    from scoretime import app as dev_app
+    cfg = dev_app.load_config(None)
+    cfg.update(source="demo", state_file=str(tmp_path / "device.json"),
+               wifi_state_file=str(tmp_path / "wifi_state"))
+    shown = []
+    dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                              "set_brightness": lambda s, b: None})()
+    dev_app.run(cfg, dummy, frames=300, on_frame=shown.append)
+    assert len(shown) == 300 and all(im.size == (192, 32) for im in shown)
+    assert any(im.getbbox() for im in shown)

@@ -260,8 +260,8 @@ class Scroller:
         if key != self.key:
             self.strip = strip() if callable(strip) else strip
             self.key = key
-            if strip.width > self.width:
-                self.offset %= strip.width
+            if self.strip.width > self.width:
+                self.offset %= self.strip.width
             else:
                 self.offset = 0
 
