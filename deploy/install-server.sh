@@ -9,6 +9,10 @@
 # URL, then builds and starts the container. Run it again any time to update;
 # it keeps your answers in $DIR/.env. Add --reconfigure to be asked again.
 set -euo pipefail
+# The whole script sits in { ... } so bash reads it all before running: the
+# update step below rewrites this very file, and bash otherwise keeps reading
+# the old file at an offset into the new one.
+{
 
 REPO="${SCORETIME_REPO:-https://github.com/hardynetworks/Score-Time.git}"
 BRANCH="${SCORETIME_BRANCH:-main}"
@@ -136,3 +140,5 @@ cat <<DONE
   Change port:    sudo bash $DIR/deploy/install-server.sh --reconfigure
   Logs:           cd $DIR && docker compose logs -f
 DONE
+exit 0
+}
