@@ -14,6 +14,7 @@ REPO="${SCORETIME_REPO:-https://github.com/hardynetworks/Score-Time.git}"
 BRANCH="${SCORETIME_BRANCH:-main}"
 DIR="${SCORETIME_DIR:-/opt/scoretime-server}"
 RECONF=0; [ "${1:-}" = "--reconfigure" ] && RECONF=1
+trap 'printf "\nCancelled.\n" >&2; exit 130' INT TERM
 
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
@@ -26,7 +27,7 @@ ask() {
   local q="$1" def="$2" a=""
   if [ "$HAVE_TTY" = 1 ]; then
     printf '%s [%s]: ' "$q" "$def" >/dev/tty
-    IFS= read -r a </dev/tty || true
+    IFS= read -r a </dev/tty || exit 130     # Ctrl+C / Ctrl+D cancels the install
   fi
   echo "${a:-$def}"
 }
