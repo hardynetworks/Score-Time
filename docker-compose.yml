@@ -1,0 +1,22 @@
+# Runs the cloud backend + phone web app. Shares a host with other services fine:
+# it only binds to localhost:${SCORETIME_PORT:-8000}; put your existing reverse
+# proxy (nginx / Caddy / Traefik) in front of it on a subdomain. See deploy/.
+#
+#   SCORETIME_PORT=8010 docker compose up -d --build
+services:
+  scoretime:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      - SCORETIME_DB=/data/scoretime.db
+      # - SCORETIME_DEMO=1        # sample games instead of live ESPN data
+    volumes:
+      - scoretime-data:/data
+    ports:
+      - "127.0.0.1:${SCORETIME_PORT:-8000}:8000"
+    mem_limit: 256m
+
+volumes:
+  scoretime-data:

@@ -1,0 +1,352 @@
+"""
+Main display service.
+
+  python -m scoretime --sim               # terminal simulator, offline demo data
+  python -m scoretime --sim --source espn # simulator with real ESPN scores
+  python -m scoretime --sim --source cloud --server http://localhost:8000
+  sudo python -m scoretime                # real panels, settings from config.json
+
+A data thread fetches games; the render loop scrolls them at a fixed FPS.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import platform
+import threading
+import time
+import urllib.request
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import demo_data  # from shared/
+import espn       # from shared/
+from PIL import Image
+
+from . import render
+
+log = logging.getLogger("scoretime")
+
+DEFAULT_CONFIG = {
+    "source": "cloud",                         # cloud | espn | demo
+    "server_url": "http://localhost:8000",
+    "state_file": "/var/lib/scoretime/device.json",
+    "wifi_state_file": "/run/scoretime/wifi_state",
+    "timezone": None,                          # None = system tz
+    "fps": 40,
+    "scroll_px_per_frame": 1,
+    "poll_seconds": 15,
+    # used only for source = espn | demo (cloud mode gets this from the app)
+    "selection": {
+        "leagues": {"nfl": {"mode": "all"}, "nba": {"mode": "all"}, "mlb": {"mode": "all"},
+                    "nhl": {"mode": "all"}, "epl": {"mode": "all"}, "ncaaf": {"mode": "all"}},
+        "pinned": [], "hide_final": False,
+    },
+    "hardware": {
+        "rows": 32, "cols": 64, "chain_length": 3, "parallel": 1,
+        "hardware_mapping": "regular", "gpio_slowdown": 4, "brightness": 70,
+        "pwm_lsb_nanoseconds": 130, "panel_type": "", "rgb_sequence": "RGB",
+    },
+}
+
+
+def load_config(path: str | None) -> dict[str, Any]:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if path and os.path.exists(path):
+        with open(path) as f:
+            user = json.load(f)
+        for k, v in user.items():
+            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                cfg[k].update(v)
+            else:
+                cfg[k] = v
+    return cfg
+
+
+def hardware_id() -> str:
+    """Stable per-board id (Pi CPU serial), falls back to MAC."""
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("Serial"):
+                return "pi-" + line.split(":")[1].strip()
+    except OSError:
+        pass
+    return "mac-%012x" % uuid.getnode()
+
+
+# --------------------------------------------------------------------------- #
+# Shared state between data thread and render loop
+# --------------------------------------------------------------------------- #
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.games: list[dict] = []
+        self.mode = "loading"            # loading | games | pair | wifi_setup | error
+        self.pair_code = ""
+        self.message = ""
+        self.settings: dict[str, Any] = {"brightness": None, "speed": 1, "timezone": None}
+        self.version = 0                 # bumps whenever the strip must be rebuilt
+
+    def update(self, **kw):
+        with self.lock:
+            changed = False
+            for k, v in kw.items():
+                if getattr(self, k) != v:
+                    setattr(self, k, v)
+                    changed = True
+            if changed:
+                self.version += 1
+
+
+def _http_json(url: str, method="GET", body: dict | None = None, headers: dict | None = None, timeout=10):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+class CloudSource:
+    """Registers with the backend, shows a pair code, then pulls the user's feed."""
+
+    def __init__(self, cfg, state: State):
+        self.cfg, self.state = cfg, state
+        self.server = cfg["server_url"].rstrip("/")
+        self.creds_path = Path(cfg["state_file"])
+        self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
+
+    def _register(self):
+        r = _http_json(f"{self.server}/api/device/register", "POST",
+                       {"hardware_id": hardware_id(), "model": platform.machine()})
+        self.creds = {"device_id": r["device_id"], "device_secret": r["device_secret"]}
+        self.creds_path.parent.mkdir(parents=True, exist_ok=True)
+        self.creds_path.write_text(json.dumps(self.creds))
+        os.chmod(self.creds_path, 0o600)
+
+    def poll(self) -> float:
+        if not self.creds:
+            self._register()
+        try:
+            feed = _http_json(f"{self.server}/api/device/feed", headers={
+                "X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]})
+        except urllib.error.HTTPError as e:
+            if e.code == 401:              # server forgot us (e.g. wiped DB) -> re-register
+                self.creds = None
+                return 1
+            raise
+        if not feed.get("paired"):
+            self.state.update(mode="pair", pair_code=feed.get("pair_code", ""))
+        else:
+            self.state.update(mode="games", games=feed.get("games", []),
+                              settings=feed.get("settings", self.state.settings))
+        return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
+
+
+class LocalSource:
+    """Fetches ESPN directly (or demo data) using the selection in config.json."""
+
+    def __init__(self, cfg, state: State, demo: bool):
+        self.cfg, self.state, self.demo = cfg, state, demo
+        self.cache = espn.ScoreCache()
+
+    def poll(self) -> float:
+        sel = self.cfg["selection"]
+        leagues = [k for k, v in sel.get("leagues", {}).items() if v.get("mode", "off") != "off"]
+        all_games = {}
+        for lg in leagues:
+            try:
+                if self.demo:
+                    all_games[lg] = espn.normalize_scoreboard(lg, demo_data.raw_scoreboard(lg))
+                else:
+                    all_games[lg] = self.cache.games(lg)
+            except Exception as e:  # one bad league shouldn't blank the board
+                log.warning("fetch %s failed: %s", lg, e)
+        self.state.update(mode="games", games=espn.select_games(all_games, sel))
+        return 5 if self.demo else self.cfg["poll_seconds"]
+
+
+def data_loop(source, state: State, stop: threading.Event):
+    backoff = 5
+    while not stop.is_set():
+        try:
+            wait = source.poll()
+            backoff = 5
+        except Exception as e:
+            log.warning("poll failed: %s", e)
+            if not state.games:
+                state.update(mode="error", message="CAN'T REACH SERVER")
+            wait = backoff
+            backoff = min(backoff * 2, 120)
+        stop.wait(wait)
+
+
+def read_wifi_state(path: str) -> tuple[str, str]:
+    """Written by setup/comitup-callback.sh: '<STATE> <ap-name>'."""
+    try:
+        parts = Path(path).read_text().split()
+        return parts[0], (parts[1] if len(parts) > 1 else "")
+    except (OSError, IndexError):
+        return "CONNECTED", ""
+
+
+# --------------------------------------------------------------------------- #
+# Render loop
+# --------------------------------------------------------------------------- #
+class Scroller:
+    def __init__(self, width: int):
+        self.width = width
+        self.strip: Image.Image | None = None
+        self.offset = 0
+        self.key = None
+
+    def set_strip(self, strip: Image.Image, key):
+        if key != self.key:
+            self.strip = strip
+            self.key = key
+            if strip.width > self.width:
+                self.offset %= strip.width
+            else:
+                self.offset = 0
+
+    def frame(self, step: int) -> Image.Image:
+        s = self.strip
+        out = Image.new("RGB", (self.width, 32))
+        if s is None:
+            return out
+        if s.width <= self.width:            # fits: center it, no scrolling
+            out.paste(s, ((self.width - s.width) // 2, 0))
+            return out
+        x = -self.offset
+        while x < self.width:                # tile for seamless wrap-around
+            out.paste(s, (x, 0))
+            x += s.width
+        self.offset = (self.offset + step) % s.width
+        return out
+
+
+def build_frame_source(state: State, cfg, width: int):
+    scroller = Scroller(width)
+    league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
+
+    def tz():
+        name = state.settings.get("timezone") or cfg.get("timezone")
+        try:
+            return ZoneInfo(name) if name else datetime.now().astimezone().tzinfo
+        except Exception:
+            return datetime.now().astimezone().tzinfo
+
+    def next_frame() -> Image.Image:
+        wifi, ap = read_wifi_state(cfg["wifi_state_file"])
+        step = max(1, int(state.settings.get("speed") or cfg["scroll_px_per_frame"]))
+        if wifi == "HOTSPOT":
+            strip = render.text_strip(f"WIFI SETUP: JOIN '{ap}' ON YOUR PHONE",
+                                      "A SETUP PAGE WILL OPEN. PICK YOUR HOME WIFI.      ")
+            scroller.set_strip(strip, ("wifi", ap))
+            return scroller.frame(step)
+        if wifi == "CONNECTING":
+            return render.message_screen("CONNECTING TO WIFI...", ap)
+        with state.lock:
+            mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
+        if mode == "pair":
+            return render.message_screen("ENTER THIS CODE IN THE APP", big=code)
+        if mode == "loading":
+            return render.message_screen("SCORE TIME", "LOADING SCORES...")
+        if mode == "error" and not games:
+            return render.message_screen(msg or "ERROR", "RETRYING...", color=render.RED)
+        if not games:
+            minute = int(time.time() // 60)
+            scroller.set_strip(render.clock_screen(tz(), width=width), ("clock", minute))
+            return scroller.frame(step)
+        # rebuild when data changes, and once a minute so pre-game times stay right
+        scroller.set_strip(render.build_strip(games, tz(), league_colors), (version, int(time.time() // 60)))
+        return scroller.frame(step)
+
+    return next_frame
+
+
+def run(cfg, backend, frames: int | None = None, on_frame=None):
+    state = State()
+    src = cfg["source"]
+    source = CloudSource(cfg, state) if src == "cloud" else LocalSource(cfg, state, demo=(src == "demo"))
+    stop = threading.Event()
+    if frames is not None:
+        try:
+            source.poll()              # synchronous first fetch for tests / GIF export
+        except Exception as e:
+            log.warning("initial poll failed: %s", e)
+    t = threading.Thread(target=data_loop, args=(source, state, stop), daemon=True)
+    t.start()
+    next_frame = build_frame_source(state, cfg, backend.width)
+    dt = 1.0 / cfg["fps"]
+    last_brightness = None
+    n = 0
+    try:
+        while frames is None or n < frames:
+            t0 = time.time()
+            b = state.settings.get("brightness")
+            if b and b != last_brightness:
+                backend.set_brightness(b)
+                last_brightness = b
+            img = next_frame()
+            backend.show(img)
+            if on_frame:
+                on_frame(img)
+            n += 1
+            if frames is None:
+                time.sleep(max(0, dt - (time.time() - t0)))
+    finally:
+        stop.set()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Score Time LED score display")
+    p.add_argument("--config", default=os.environ.get("SCORETIME_CONFIG", "/etc/scoretime/config.json"))
+    p.add_argument("--sim", action="store_true", help="terminal simulator instead of LED panels")
+    p.add_argument("--png", help="also write an LED-look PNG preview to this path every second")
+    p.add_argument("--source", choices=["cloud", "espn", "demo"], help="override config source")
+    p.add_argument("--server", help="override server_url")
+    p.add_argument("--gif", help="render N frames to an animated GIF and exit (no display)")
+    p.add_argument("--frames", type=int, default=400)
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    cfg = load_config(args.config)
+    if args.source:
+        cfg["source"] = args.source
+    elif args.sim and not os.path.exists(args.config):
+        cfg["source"] = "demo"
+    if args.server:
+        cfg["server_url"] = args.server
+    if args.sim or args.gif:
+        # keep simulator state out of /var/lib and /run
+        cfg["state_file"] = os.path.expanduser("~/.scoretime/device.json")
+        if not os.path.exists(cfg["wifi_state_file"]):
+            cfg["wifi_state_file"] = os.path.expanduser("~/.scoretime/wifi_state")
+
+    from . import display
+    if args.gif:
+        frames: list[Image.Image] = []
+        dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                                  "set_brightness": lambda s, b: None})()
+        run(cfg, dummy, frames=args.frames, on_frame=lambda im: frames.append(display.led_look(im, 4)))
+        frames[0].save(args.gif, save_all=True, append_images=frames[1::2], duration=50, loop=0)
+        print(f"wrote {args.gif} ({len(frames[::2])} frames)")
+        return
+    if args.sim:
+        backend = display.TerminalBackend()
+    else:
+        backend = display.MatrixBackend(cfg["hardware"])
+    if args.png:
+        backend = display.MultiBackend(backend, display.PngBackend(args.png))
+    try:
+        run(cfg, backend)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if args.sim:
+            print("\x1b[0m\x1b[?25h")
