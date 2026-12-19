@@ -12,7 +12,8 @@
 // Choose what to render with `part` (also settable from the command line:
 //   openscad -D 'part="left"' -o left.stl scoretime_case.scad )
 
-part = "assembly"; // assembly | exploded | left | middle | right | pin | back_view
+part = "assembly"; // assembly | exploded | left | middle | right | pin | zero_adapter | middle_with_board | back_view
+board = "pi4";      // board shown in previews: pi4 | zero2
 
 /* ---------- Panel (MEASURE AND UPDATE) ---------- */
 panel_w = 160;          // panel width, from the drawing
@@ -51,6 +52,17 @@ pi_holes = [[3.5, 3.5], [61.5, 3.5], [3.5, 52.5], [61.5, 52.5]];
 pi_standoff_h = 5;
 pi_standoff_od = 6;
 pi_screw_hole = 2.5;    // M2.5 self-tapping, or melt in a heat-set insert
+
+/* ---------- Pi Zero 2 W adapter (optional) ---------- */
+// The case keeps the Pi 4 standoffs. To use a Pi Zero 2 W instead, print
+// `zero_adapter`: a flat plate that screws onto the Pi 4 standoffs and
+// carries Pi Zero standoffs. Swap boards any time without reprinting the case.
+zero_w = 65; zero_h = 30;
+zero_holes = [[3.5, 3.5], [61.5, 3.5], [3.5, 26.5], [61.5, 26.5]];
+adapter_t = 2.5;
+adapter_standoff_h = 4;
+m25_clear = 2.8;
+m25_head = 5;            // counterbore for M2.5 screw heads
 
 /* ---------- Power and buttons (right section end wall) ---------- */
 dc_jack_d = 11;         // panel-mount 5.5 x 2.1 mm DC jack (common hole size 11-12 mm)
@@ -187,6 +199,30 @@ module section(t) {
     }
 }
 
+// Zero adapter, in the Pi 4 board's coordinates (origin = Pi 4 board corner)
+zero_x = 0;                          // Zero holes share the Pi 4 hole columns, 13 mm in from the Pi 4 screws
+zero_y = (pi_h - zero_h) / 2;
+module zero_adapter() {
+    difference() {
+        union() {
+            hull() for (h = pi_holes) translate([h[0], h[1], 0]) cylinder(d = 7, h = adapter_t);
+            for (h = zero_holes) translate([zero_x + h[0], zero_y + h[1], 0])
+                cylinder(d = pi_standoff_od, h = adapter_t + adapter_standoff_h);
+        }
+        // screws down into the case's Pi 4 standoffs
+        for (h = pi_holes) {
+            translate([h[0], h[1], -1]) cylinder(d = m25_clear, h = adapter_t + 2);
+            translate([h[0], h[1], adapter_t - 1.2]) cylinder(d = m25_head + 0.6, h = 2);
+        }
+        // Zero screw holes
+        for (h = zero_holes) translate([zero_x + h[0], zero_y + h[1], 0.6])
+            cylinder(d = pi_screw_hole, h = adapter_t + adapter_standoff_h);
+        // weight / airflow cut-out
+        translate([pi_holes[0][0] + 8, pi_holes[0][1] + 8, -1])
+            cube([pi_holes[1][0] - pi_holes[0][0] - 16, pi_holes[2][1] - pi_holes[0][1] - 16, adapter_t + 2]);
+    }
+}
+
 module pin() {
     cylinder(d = pin_d, h = pin_len - 0.6);
     translate([0, 0, pin_len - 0.6]) cylinder(d1 = pin_d, d2 = pin_d - 1.2, h = 0.6);
@@ -205,6 +241,11 @@ module pi_dummy() {
     color([0.1, 0.1, 0.5]) translate([0, 0, 13]) cube([65, 56, 1.6]);
 }
 
+module zero_dummy() {
+    color([0.1, 0.5, 0.2]) cube([zero_w, zero_h, 1.2]);
+    color([0.1, 0.1, 0.5]) translate([0, 0, 12]) cube([zero_w, zero_h, 1.6]);
+}
+
 module assembly(explode = 0) {
     xs = [0, sec_w("left") + explode, sec_w("left") + sec_w("middle") + 2 * explode];
     types = ["left", "middle", "right"];
@@ -212,7 +253,13 @@ module assembly(explode = 0) {
         color([0.85, 0.85, 0.88]) section(types[i]);
         translate([panel_cx(types[i]) - panel_w / 2, H / 2 - panel_h / 2, panel_z + explode * 0.8]) panel_dummy();
         if (types[i] == "middle")
-            translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) pi_dummy();
+            translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) {
+                if (board == "pi4") pi_dummy();
+                else {
+                    color([0.9, 0.5, 0.1]) zero_adapter();
+                    translate([zero_x, zero_y, adapter_t + adapter_standoff_h + explode * 0.4]) zero_dummy();
+                }
+            }
     }
 }
 
@@ -223,3 +270,11 @@ if (part == "left")      section("left");
 if (part == "middle")    section("middle");
 if (part == "right")     section("right");
 if (part == "pin")       pin();
+if (part == "zero_adapter") zero_adapter();
+if (part == "middle_with_board") {    // preview: middle section with the chosen board, no panel
+    color([0.85, 0.85, 0.88]) section("middle");
+    translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) {
+        if (board == "pi4") pi_dummy();
+        else { color([0.9, 0.5, 0.1]) zero_adapter(); translate([zero_x, zero_y, adapter_t + adapter_standoff_h]) zero_dummy(); }
+    }
+}
