@@ -12,7 +12,7 @@ A DIY live sports scoreboard: a Raspberry Pi 4 drives three chained 64x32 P2.5 R
 | Folder | What it is |
 |---|---|
 | `device/` | Pi display service (`python -m scoretime`), with a terminal simulator and GIF export for testing without hardware |
-| `device/setup/` | Pi installer and Wi-Fi reset script (the setup portal itself is `device/scoretime/setup_portal.py`) |
+| `device/setup/` | Pi installers (`install.sh` picks Pi 4 or Zero 2 W) and Wi-Fi reset script (the setup portal itself is `device/scoretime/setup_portal.py`) |
 | `server/` | Cloud API, device pairing, and the phone web app (`server/static/index.html`) |
 | `shared/` | ESPN client and normalizer, plus offline demo data, used by both sides |
 | `deploy/` | Sample nginx and Caddy configs for running the server on a subdomain |
@@ -72,12 +72,31 @@ sudo ./device/setup/install.sh        # points at https://scores.hardynetworks.n
 sudo reboot
 ```
 
-The settings live in `/etc/scoretime/config.json` (see `device/config.example.json`).
+`install.sh` reads the board model from `/proc/device-tree/model` and runs the matching installer:
+
+| Board | Installer | Config template |
+|---|---|---|
+| Raspberry Pi 4 / 400 / CM4 | `device/setup/install-pi4.sh` | `device/config.example.json` |
+| Raspberry Pi Zero 2 W | `device/setup/install-zero2.sh` | `device/config.zero2.example.json` |
+| Anything else | Pi 4 installer, with a warning | |
+
+To force one, run `sudo SCORETIME_BOARD=zero2 ./device/setup/install.sh` (or `pi4`).
+
+The settings live in `/etc/scoretime/config.json`. A re-run of the installer keeps an existing config file.
+
+### Pi Zero 2 W
+
+The Zero 2 W works but has a quarter of the RAM and a slower CPU, so its installer is tuned for that:
+
+- The install takes about 20-40 minutes because the LED driver compiles on the Pi. A temporary 1 GB swap file is added during the compile so it doesn't run out of memory, and removed when it's done.
+- Config defaults: `gpio_slowdown: 2` (the Zero's GPIO is slower than the Pi 4's) and `pwm_bits: 10` (a little less color depth in exchange for a higher refresh rate on three chained panels). If you see flicker or garbage, try `gpio_slowdown` 1 or 3.
+- The service (`scoretime-zero2.service`, installed as `scoretime.service`) caps Python's memory arenas and protects the display from the out-of-memory killer.
+- Frees memory and CPU: GPU memory set to 16 MB (no monitor is used), Bluetooth and the keyboard-hotkey daemon turned off.
 
 ### Hardware notes
 
 - **Adapter board mapping.** `hardware_mapping: "regular"` fits most generic and Waveshare-style HATs. Use `adafruit-hat` for the Adafruit bonnet/HAT, or `adafruit-hat-pwm` if you did the GPIO4-to-18 jumper mod (less flicker).
-- **Pi 4 speed.** Keep `gpio_slowdown` at 3 or 4. If you see garbage or ghosting, raise it.
+- **GPIO speed.** On a Pi 4 keep `gpio_slowdown` at 3 or 4; on a Zero 2 W start at 2. If you see garbage or ghosting, raise it.
 - **P2.5 panels** sometimes use an FM6126A driver chip. If they stay dark or show noise, set `"panel_type": "FM6126A"`. If red and blue are swapped, set `"rgb_sequence": "RBG"` (or another order).
 - **Chaining.** Run a ribbon from the HAT to the INPUT of panel 1, then from panel 1's OUTPUT to panel 2's INPUT, and the same from panel 2 to panel 3. The service treats them as one 192x32 display.
 - **Power.** Each 64x32 P2.5 panel can draw about 3-4 A at full white. Use a **5 V supply rated 10 A or more** with its own leads to each panel, and power the Pi separately or from a proper 5 V rail. Don't power the panels through the Pi. Brightness around 60-70 % looks good indoors and runs much cooler.
