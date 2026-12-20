@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
   }
@@ -442,7 +442,7 @@ async function deviceView(id, tab) {
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
-  preview.speed = dev.settings.speed || 1; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.tickerAlways = dev.settings.ticker?.when === "always";
+  preview.speed = dev.settings.speed || 1; preview.pps = dev.settings.scroll_pps || 0; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.tickerAlways = dev.settings.ticker?.when === "always";
   BOARD_TZ = dev.settings.timezone || undefined;
   const refreshPreview = async () => { const [g, i, pl, tk, fx] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id),
       api("GET", `/api/me/devices/${id}/players`).catch(() => []), api("GET", `/api/me/devices/${id}/ticker`).catch(() => []),
@@ -718,12 +718,22 @@ function playersCard(el, sel, saveSel, teamCache) {
   draw();
 }
 
+// Scroll speed slider: LED pixels per second, finer steps at the slow end.
+const SPEED_STEPS = [4, 6, 8, 10, 12, 15, 18, 22, 26, 30, 35, 40, 50, 60, 70, 80, 100, 120, 140, 160];
+const boardPps = s => s.scroll_pps || (s.speed || 1) * 40;
+const speedStep = pps => SPEED_STEPS.reduce((best, v, i) => Math.abs(v - pps) < Math.abs(SPEED_STEPS[best] - pps) ? i : best, 0);
+const speedLabel = pps => (pps <= 10 ? "Very slow" : pps <= 22 ? "Slow" : pps <= 40 ? "Medium" : pps <= 80 ? "Fast" : "Very fast") + ` (${pps} px/s)`;
+const COLOR_ORDERS = [["RGB", "RGB (standard)"], ["RBG", "RBG (green and blue swapped)"], ["GRB", "GRB (red and green swapped)"],
+  ["BGR", "BGR (red and blue swapped)"], ["GBR", "GBR"], ["BRG", "BRG"]];
+
 function settingsTab(el, dev, refreshPreview = () => {}) {
   const s = dev.settings, id = dev.id;
   el.innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:16px">
       <label class="field">Display name<input type="text" id="nm" value="${esc(dev.name)}" maxlength="40"></label>
       <label class="field">Brightness <span id="bv" style="color:var(--text)">${s.brightness}%</span><input type="range" id="br" min="5" max="100" value="${s.brightness}"></label>
-      <label class="field">Scroll speed<div class="seg">${[[1, "Slow"], [2, "Medium"], [3, "Fast"]].map(([v, l]) => `<button data-sp="${v}" class="${s.speed == v ? "on" : ""}">${l}</button>`).join("")}</div></label>
+      <label class="field">Scroll speed <span id="spv" style="color:var(--text)"></span><input type="range" id="sp" min="0" max="${SPEED_STEPS.length - 1}" value="${speedStep(boardPps(s))}"></label>
+      <label class="field">Panel color order<select id="co">${COLOR_ORDERS.map(([v, l]) => `<option value="${v}" ${(s.color_order || "RGB") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span class="muted">If colors look wrong (for example blue shows as green), pick another order. The board shows a color test for 20 seconds after each change.</span></label>
       <label class="field">Time zone<input type="text" id="tz" value="${esc(s.timezone || "")}" placeholder="America/Chicago"></label>
     </div>
     <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when your teams or pinned games score.</div></span>
@@ -780,8 +790,12 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
   const br = document.getElementById("br");
   br.oninput = () => { document.getElementById("bv").textContent = br.value + "%"; preview.bright = Math.max(.35, br.value / 100); };
   br.onchange = () => put({ brightness: +br.value });
-  el.querySelectorAll("[data-sp]").forEach(b => b.onclick = async () => { await put({ speed: +b.dataset.sp }); preview.speed = +b.dataset.sp;
-    el.querySelectorAll("[data-sp]").forEach(x => x.classList.toggle("on", x === b)); });
+  const sp = document.getElementById("sp"), spv = document.getElementById("spv");
+  const spLabel = () => { spv.textContent = speedLabel(SPEED_STEPS[+sp.value]); };
+  spLabel();
+  sp.oninput = () => { spLabel(); preview.pps = SPEED_STEPS[+sp.value]; };
+  sp.onchange = () => put({ scroll_pps: SPEED_STEPS[+sp.value] });
+  document.getElementById("co").onchange = async e => { await put({ color_order: e.target.value }); toast("Saved. Check the color test on the board"); };
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
   el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });

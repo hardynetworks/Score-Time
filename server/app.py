@@ -684,7 +684,9 @@ class FantasyIn(BaseModel):
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
-    speed: int | None = Field(default=None, ge=1, le=4)
+    speed: int | None = Field(default=None, ge=1, le=4)              # old 3-step setting (pixels per frame)
+    scroll_pps: int | None = Field(default=None, ge=4, le=160)       # scroll speed, LED pixels per second
+    color_order: str | None = Field(default=None, pattern=r"^(RGB|RBG|GRB|GBR|BRG|BGR)$")  # panel channel order
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
     logos: bool | None = None
@@ -705,7 +707,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob",
+        for k in ("brightness", "speed", "scroll_pps", "color_order", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob",
                   "idle_next", "idle_standings", "idle_weather"):
             v = getattr(body, k)
             if v is not None:

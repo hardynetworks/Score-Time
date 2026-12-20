@@ -97,7 +97,7 @@ The Zero 2 W works but has a quarter of the RAM and a slower CPU, so its install
 
 - **Adapter board mapping.** `hardware_mapping: "regular"` fits most generic and Waveshare-style HATs. Use `adafruit-hat` for the Adafruit bonnet/HAT, or `adafruit-hat-pwm` if you did the GPIO4-to-18 jumper mod (less flicker).
 - **GPIO speed.** On a Pi 4 keep `gpio_slowdown` at 3 or 4; on a Zero 2 W start at 2. If you see garbage or ghosting, raise it.
-- **P2.5 panels** sometimes use an FM6126A driver chip. If they stay dark or show noise, set `"panel_type": "FM6126A"`. If red and blue are swapped, set `"rgb_sequence": "RBG"` (or another order).
+- **P2.5 panels** sometimes use an FM6126A driver chip. If they stay dark or show noise, set `"panel_type": "FM6126A"`. If colors are swapped (for example blue shows as green), pick another **Panel color order** in the app under Settings. The board shows a color test for 20 seconds after each change. (`"rgb_sequence"` in the config does the same thing in the driver; use one or the other, not both.)
 - **Chaining.** Run a ribbon from the HAT to the INPUT of panel 1, then from panel 1's OUTPUT to panel 2's INPUT, and the same from panel 2 to panel 3. The service treats them as one 192x32 display.
 - **Power.** Each 64x32 P2.5 panel can draw about 3-4 A at full white. Use a **5 V supply rated 10 A or more** with its own leads to each panel, and power the Pi separately or from a proper 5 V rail. Don't power the panels through the Pi. Brightness around 60-70 % looks good indoors and runs much cooler.
 - The installer turns off on-board audio (it shares hardware with the LED driver) and reserves CPU core 3 for the refresh thread.
