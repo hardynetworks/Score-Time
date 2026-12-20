@@ -1,0 +1,23 @@
+[Unit]
+Description=Score Time LED scoreboard (Pi Zero 2 W)
+After=network-online.target scoretime-setup.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/scoretime/device
+Environment=PYTHONUNBUFFERED=1
+Environment=SCORETIME_CONFIG=/etc/scoretime/config.json
+# Fewer glibc malloc arenas -> noticeably less RAM for a threaded Python app on 512 MB.
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/opt/scoretime/venv/bin/python -m scoretime
+Restart=always
+RestartSec=3
+# rgbmatrix needs root for GPIO timing; it is told not to drop privileges.
+User=root
+Nice=-10
+# If memory runs out, the kernel should pick something other than the display.
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target
