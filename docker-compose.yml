@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
     environment:
       - SCORETIME_DB=/data/scoretime.db
-      - SCORETIME_PUBLIC_URL=${SCORETIME_PUBLIC_URL:-https://scores.hardynetworks.net}
+      - SCORETIME_PUBLIC_URL=${SCORETIME_PUBLIC_URL:-https://score.hardynetworks.net}
       - HTTPS_PROXY=${SCORETIME_FETCH_PROXY:-}
       # - SCORETIME_DEMO=1        # sample games instead of live ESPN data
     volumes:

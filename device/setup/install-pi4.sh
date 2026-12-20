@@ -17,7 +17,7 @@ set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo"; exit 1; }
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-SERVER_URL="${SERVER_URL:-https://scores.hardynetworks.net}"
+SERVER_URL="${SERVER_URL:-https://score.hardynetworks.net}"
 BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 
 echo "==> Packages"
@@ -37,7 +37,7 @@ bash "$REPO_DIR/device/setup/build-led-driver.sh"
 echo "==> Config"
 mkdir -p /etc/scoretime /var/lib/scoretime
 if [ ! -f /etc/scoretime/config.json ]; then
-  sed "s#https://scores.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.example.json > /etc/scoretime/config.json
+  sed "s#https://score.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.example.json > /etc/scoretime/config.json
 fi
 echo "d /run/scoretime 0755 root root -" > /etc/tmpfiles.d/scoretime.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/scoretime.conf

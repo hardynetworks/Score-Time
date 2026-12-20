@@ -96,7 +96,7 @@ if [ ! -f .env ] || [ "$RECONF" = 1 ]; then
   fi
   BIND=$(ask "Address to listen on" "${SCORETIME_BIND:-${NB_IP:-127.0.0.1}}")
   [ "$BIND" = "0.0.0.0" ] && warn "0.0.0.0 publishes the app on every interface, including your public IP (Docker bypasses ufw)."
-  URL=$(ask "Public URL" "${SCORETIME_PUBLIC_URL:-https://scores.hardynetworks.net}")
+  URL=$(ask "Public URL" "${SCORETIME_PUBLIC_URL:-https://score.hardynetworks.net}")
   cat > .env <<ENV
 SCORETIME_BIND=$BIND
 SCORETIME_PORT=$PORT

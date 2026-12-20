@@ -53,7 +53,7 @@ Leave out `SCORETIME_DEMO=1` (and use `--source espn` on the device) for real li
 1. **First boot, no Wi-Fi known.** The board starts a password-protected hotspot and shows `JOIN WIFI: SCORETIME-1234` and `PASSWORD: 48213907` on the LEDs. The password is unique to the board and only appears there.
 2. The user joins that network on their phone. A setup page opens automatically (or they go to `http://10.42.0.1`), where they pick their home Wi-Fi and type its password. If the password is wrong, the board says so and the hotspot comes back.
 3. **Online.** The board shows a **QR code** next to a 6-character code.
-4. Scanning the QR opens `scores.hardynetworks.net/L/<token>`. The user creates an account or logs in, and the board links to it automatically. They can also type the code under **Add a display**.
+4. Scanning the QR opens `score.hardynetworks.net/L/<token>`. The user creates an account or logs in, and the board links to it automatically. They can also type the code under **Add a display**.
 
 The Pi never sees the user's account password: the QR carries a one-time token, and the server only stores its SHA-256.
 
@@ -68,7 +68,7 @@ Flash **Raspberry Pi OS Lite (64-bit)**, enable SSH in Raspberry Pi Imager, then
 ```bash
 git clone https://github.com/hardynetworks/score-time.git
 cd score-time
-sudo ./device/setup/install.sh        # points at https://scores.hardynetworks.net
+sudo ./device/setup/install.sh        # points at https://score.hardynetworks.net
 sudo reboot
 ```
 
@@ -118,7 +118,7 @@ All ESPN-specific parsing lives in `shared/espn.py` (`normalize_scoreboard`). Sw
 
 ## Running the cloud backend
 
-Production runs at **https://scores.hardynetworks.net** on a shared Docker host behind NetBird's reverse proxy, with DNS on Cloudflare. Step-by-step instructions are in [`deploy/NETBIRD.md`](deploy/NETBIRD.md). The Pi installer and the device config use that URL by default.
+Production runs at **https://score.hardynetworks.net** on a shared Docker host behind NetBird's reverse proxy, with DNS on Cloudflare. Step-by-step instructions are in [`deploy/NETBIRD.md`](deploy/NETBIRD.md). The Pi installer and the device config use that URL by default.
 
 The backend is small (one Python process plus SQLite, roughly 60-100 MB of RAM), so it sits fine next to other services. Install or update it with one command. It asks for the port, the listen address (it detects your NetBird IP) and the public URL:
 
