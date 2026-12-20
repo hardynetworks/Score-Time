@@ -554,6 +554,21 @@ def message_screen(line1: str, line2: str = "", big: str | None = None, color=UP
     return img
 
 
+COLOR_TEST = [("RED", (255, 0, 0)), ("ORG", (255, 120, 0)), ("YEL", (255, 220, 0)),
+              ("GRN", (0, 255, 0)), ("BLU", (0, 0, 255)), ("WHT", (255, 255, 255))]
+
+
+def color_test_screen(width: int = 192) -> Image.Image:
+    """Six labeled color blocks; each word should match its block's color."""
+    img = Image.new("RGB", (width, 32), BLACK)
+    w = width // len(COLOR_TEST)
+    for i, (name, rgb) in enumerate(COLOR_TEST):
+        x = i * w
+        _fill(img, x + 1, 0, w - 2, 18, rgb)
+        draw_text(img, x + max(0, (w - text_width(name)) // 2), 22, name, rgb)
+    return img
+
+
 def text_strip(line1: str, line2: str = "", color=UPCOMING) -> Image.Image:
     """Wide two-line strip for scrolling long messages (Wi-Fi setup etc.)."""
     w = max(text_width(line1), text_width(line2)) + 4

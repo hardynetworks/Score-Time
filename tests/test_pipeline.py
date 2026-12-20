@@ -590,3 +590,47 @@ def test_sleeper_fantasy(monkeypatch):
     assert c.put(url, json={"fantasy": {"league_id": "12a"}}).status_code == 422
     assert c.put(url, json={"fantasy": {"league_id": ""}}).json()["settings"]["fantasy"] == {}
     assert c.get("/api/fantasy/sleeper/leagues", params={"username": "bad name!"}).status_code == 400
+
+
+def test_scroll_speed_and_color_order():
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import app as server
+    from scoretime import app as dev_app
+    cfg = dev_app.load_config(None)
+    # old 1-3 setting still maps to 40 px/s per step; new setting wins and is clamped
+    assert dev_app.scroll_px_per_s({"speed": 1}, cfg) == 40
+    assert dev_app.scroll_px_per_s({"speed": 3, "scroll_pps": 8}, cfg) == 8
+    assert dev_app.scroll_px_per_s({"scroll_pps": 1}, cfg) == dev_app.SCROLL_PPS_MIN
+    # fractional steps: 8 px/s at 40 fps moves 8 px in one second
+    sc = dev_app.Scroller(192)
+    sc.set_strip(Image.new("RGB", (500, 32)), "k")
+    for _ in range(40):
+        sc.frame(8 / 40)
+    assert round(sc.offset) == 8
+    # channel order: RBG swaps green and blue
+    px = Image.new("RGB", (1, 1), (255, 120, 10))
+    assert dev_app.apply_color_order(px, "RBG").getpixel((0, 0)) == (255, 10, 120)
+    assert dev_app.apply_color_order(px, "RGB").getpixel((0, 0)) == (255, 120, 10)
+    assert dev_app.apply_color_order(px, "XYZ").getpixel((0, 0)) == (255, 120, 10)
+    # a color order change shows the test pattern, the first feed after boot doesn't
+    st = dev_app.State()
+    st.set_games([], settings={"color_order": "RGB"})
+    assert st.color_test_until == 0
+    st.set_games([], settings={"color_order": "RBG"})
+    assert st.color_test_until > time.time()
+    assert render.color_test_screen().size == (192, 32)
+    # server validation
+    c = TestClient(server.app)
+    d = c.post("/api/device/register", json={"hardware_id": "pi-speed"}).json()
+    h = {"X-Device-Id": d["device_id"], "X-Device-Secret": d["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "speed@example.com", "password": "goteam1234"})
+    dv = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{dv['id']}/settings"
+    assert c.put(url, json={"scroll_pps": 500}).status_code == 422
+    assert c.put(url, json={"color_order": "RRB"}).status_code == 422
+    r = c.put(url, json={"scroll_pps": 6, "color_order": "RBG"}).json()["settings"]
+    assert r["scroll_pps"] == 6 and r["color_order"] == "RBG"
+    s = c.get("/api/device/feed", headers=h).json()["settings"]
+    assert s["scroll_pps"] == 6 and s["color_order"] == "RBG"

@@ -310,7 +310,7 @@ class LedPreview {
   stop() { cancelAnimationFrame(this.raf); if (this.onLogo) LOGO_LISTENERS.delete(this.onLogo); }
   tick(ts) {
     this.raf = requestAnimationFrame(this.tick);
-    if (ts - this.last < 25) return; this.last = ts;
+    if (ts - this.last < 25) return; const dt = Math.min(0.1, (ts - this.last) / 1000); this.last = ts;
     const { ctx } = this, k = this.bright;
     const min = Math.floor(Date.now() / 60000);
     if (this.idle && this.games && min !== this.lastMin && this.strip === this.gamesStrip) { this.lastMin = min; this.set(this.games); }
@@ -322,14 +322,15 @@ class LedPreview {
       if (t < (al.seconds || ALERT_SECONDS)) s = alertBuf(al, t); else this.alerts.shift();
     }
     ctx.fillStyle = "#080808"; ctx.fillRect(0, 0, 192 * SCALE, 32 * SCALE);
-    const scroll = s === this.strip && s.w > 192, base = scroll ? this.off : -Math.floor((192 - s.w) / 2);
+    const scroll = s === this.strip && s.w > 192, base = scroll ? Math.floor(this.off) : -Math.floor((192 - s.w) / 2);
     for (let y = 0; y < 32; y++) for (let x = 0; x < 192; x++) {
       let sx = x + base; if (scroll) sx %= s.w; let r = 0, g = 0, bl = 0;
       if (sx >= 0 && sx < s.w) { const o = (y * s.w + sx) * 3; r = s.px[o]; g = s.px[o + 1]; bl = s.px[o + 2]; }
       ctx.fillStyle = (r | g | bl) ? `rgb(${r * k | 0},${g * k | 0},${bl * k | 0})` : "#161616";
       ctx.beginPath(); ctx.arc(x * SCALE + 2, y * SCALE + 2, 1.55, 0, 6.3); ctx.fill();
     }
-    if (scroll && !this.paused) this.off = (this.off + this.speed) % s.w;
+    // pps: LED pixels per second (the app's speed slider); speed: old 1-3 setting, 40 px/s per step
+    if (scroll && !this.paused) this.off = (this.off + (this.pps || this.speed * 40) * dt) % s.w;
   }
 }
 

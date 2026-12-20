@@ -97,6 +97,9 @@ def hardware_id() -> str:
 # --------------------------------------------------------------------------- #
 # Shared state between data thread and render loop
 # --------------------------------------------------------------------------- #
+COLOR_TEST_SECONDS = 20
+
+
 class State:
     def __init__(self):
         self.lock = threading.Lock()
@@ -113,6 +116,8 @@ class State:
         self.players: list[dict] = []    # favorite player stat lines
         self.ticker: list[dict] = []     # stock / crypto quotes
         self.fantasy: dict | None = None # Sleeper league matchups
+        self.color_test_until = 0.0      # show the color test pattern after the color order changes
+        self._settings_seen = False
         self._snapshot: dict[str, tuple] = {}
         self._shown_msgs: set[str] = set()
 
@@ -130,10 +135,15 @@ class State:
         """Update games and queue alerts for scoring plays since the last poll."""
         found, snap = alerts_mod.detect(self._snapshot, games)
         self._snapshot = snap
-        enabled = (kw.get("settings") or self.settings).get("alerts", True) is not False
+        new_settings = kw.get("settings") or self.settings
+        enabled = new_settings.get("alerts", True) is not False
         with self.lock:
             if enabled:
                 self.alert_queue.extend(found[:3])
+            # changed in the app (not at boot): show the color test so the user can check it
+            if self._settings_seen and new_settings.get("color_order") != self.settings.get("color_order"):
+                self.color_test_until = time.time() + COLOR_TEST_SECONDS
+            self._settings_seen = True
         self.update(mode="games", games=games, **kw)
 
     def update(self, **kw):
@@ -268,7 +278,7 @@ class Scroller:
     def __init__(self, width: int):
         self.width = width
         self.strip: Image.Image | None = None
-        self.offset = 0
+        self.offset = 0.0
         self.key = None
 
     def set_strip(self, strip, key):
@@ -281,7 +291,7 @@ class Scroller:
             else:
                 self.offset = 0
 
-    def frame(self, step: int) -> Image.Image:
+    def frame(self, step: float) -> Image.Image:
         s = self.strip
         out = Image.new("RGB", (self.width, 32))
         if s is None:
@@ -289,7 +299,7 @@ class Scroller:
         if s.width <= self.width:            # fits: center it, no scrolling
             out.paste(s, ((self.width - s.width) // 2, 0))
             return out
-        x = -self.offset
+        x = -int(self.offset)
         while x < self.width:                # tile for seamless wrap-around
             out.paste(s, (x, 0))
             x += s.width
@@ -324,6 +334,30 @@ def effective_brightness(settings: dict, now: datetime) -> int:
     return int(settings.get("brightness") or 70)
 
 
+SCROLL_PPS_MIN, SCROLL_PPS_MAX = 4, 160
+
+
+def scroll_px_per_s(settings: dict, cfg: dict) -> float:
+    """Scroll speed in LED pixels per second. `scroll_pps` comes from the app's
+    slider; older boards only have `speed` (1-4 pixels per frame at 40 fps)."""
+    pps = settings.get("scroll_pps")
+    if pps is None:
+        pps = float(settings.get("speed") or cfg["scroll_px_per_frame"]) * 40
+    return max(SCROLL_PPS_MIN, min(SCROLL_PPS_MAX, float(pps)))
+
+
+COLOR_ORDERS = {"RGB", "RBG", "GRB", "GBR", "BRG", "BGR"}
+
+
+def apply_color_order(img: Image.Image, order: str | None) -> Image.Image:
+    """Rearrange channels for panels wired in another color order. order[i] says
+    which source color the panel's i-th channel shows, e.g. "RBG" swaps green and blue."""
+    if not order or order == "RGB" or order not in COLOR_ORDERS:
+        return img
+    ch = dict(zip("RGB", img.split()))
+    return Image.merge("RGB", [ch[c] for c in order])
+
+
 def build_frame_source(state: State, cfg, width: int):
     scroller = Scroller(width)
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
@@ -339,7 +373,7 @@ def build_frame_source(state: State, cfg, width: int):
 
     def next_frame() -> Image.Image:
         wifi, ap, psk, note = read_wifi_state(cfg["wifi_state_file"])
-        step = max(1, int(state.settings.get("speed") or cfg["scroll_px_per_frame"]))
+        step = scroll_px_per_s(state.settings, cfg) / cfg["fps"]
         if wifi == "HOTSPOT":
             if note == "RETRY" and int(time.time()) % 8 < 3:
                 return render.message_screen("COULDN'T JOIN YOUR WIFI", "JOIN SETUP WIFI AND TRY AGAIN", color=render.RED)
@@ -365,6 +399,8 @@ def build_frame_source(state: State, cfg, width: int):
                 state.alert_queue.pop(0)
         if mode == "pair":
             return render.pair_screen(link, code)
+        if state.color_test_until > time.time():
+            return render.color_test_screen(width)
         if mode == "loading":
             return render.message_screen("SCORE TIME", "LOADING SCORES...")
         if mode == "error" and not games:
@@ -447,7 +483,7 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
                     backend.set_brightness(b)
                     last_brightness = b
             img = next_frame()
-            backend.show(img)
+            backend.show(apply_color_order(img, state.settings.get("color_order")))
             if on_frame:
                 on_frame(img)
             n += 1
