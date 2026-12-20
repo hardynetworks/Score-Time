@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import logging
 import os
 import platform
@@ -64,7 +65,18 @@ def load_config(path: str | None) -> dict[str, Any]:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     if path and os.path.exists(path):
         with open(path) as f:
-            user = json.load(f)
+            text = f.read()
+        try:
+            user = json.loads(text)
+        except json.JSONDecodeError:
+            # most hand-edit mistakes are a trailing comma before } or ]
+            try:
+                user = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+                log.warning("%s has a trailing comma; ignoring it", path)
+            except json.JSONDecodeError as e:
+                log.error("%s is not valid JSON (line %d: %s); using default settings", path, e.lineno, e.msg)
+                cfg["config_error"] = f"LINE {e.lineno}"
+                user = {}
         for k, v in user.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
@@ -401,6 +413,8 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
     def next_frame() -> Image.Image:
         if cfg.get("splash", True) and clock() - boot_t0 < splash.SPLASH_SECONDS:
             return splash.splash_frame(clock() - boot_t0, width=width)   # boot logo
+        if cfg.get("config_error") and clock() - boot_t0 < 15:
+            return render.message_screen("CONFIG FILE ERROR", cfg["config_error"] + " - USING DEFAULTS", color=render.RED)
         wifi, ap, psk, note = read_wifi_state(cfg["wifi_state_file"])
         step = scroll_px_per_s(state.settings, cfg) / cfg["fps"]
         if wifi == "HOTSPOT":

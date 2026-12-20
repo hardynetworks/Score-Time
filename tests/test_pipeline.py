@@ -661,3 +661,56 @@ def test_boot_splash_and_saved_color_order(tmp_path):
     assert dev_app.board_color_order(st, dev_app._read_color_order(order)) == "RBG"
     st.set_games([], settings={"color_order": "GRB"})
     assert dev_app.board_color_order(st, "RBG") == "GRB"
+
+
+def test_hotspot_settings_and_idle_retry(monkeypatch, tmp_path):
+    from scoretime import setup_portal as sp
+
+    class Rec(sp.NM):
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *args, timeout=60):
+            self.calls.append(args)
+            import subprocess
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+    nm = Rec()
+    nm.start_ap("ScoreTime-1234", "pw12345678")
+    add = next(c for c in nm.calls if c[:2] == ("con", "add"))
+    joined = " ".join(add)
+    assert "wifi-sec.pmf disable" in joined and "wifi-sec.proto rsn" in joined and "802-11-wireless.channel 6" in joined
+
+    # an idle hotspot with a saved Wi-Fi drops back to try home Wi-Fi again
+    class Fake(sp.FakeNM):
+        retried = 0
+        def has_saved_wifi(self): return True
+        def retry_saved(self):
+            Fake.retried += 1
+            raise SystemExit  # stop the endless loop
+    monkeypatch.setattr(sp, "SETUP_AFTER", 0)
+    monkeypatch.setattr(sp, "RETRY_HOME_AFTER", 0)
+    monkeypatch.setattr(sp, "STATE_FILE", str(tmp_path / "wifi_state"), raising=False)
+    monkeypatch.setattr(sp, "write_state", lambda *a, **k: None)
+    monkeypatch.setattr(sp, "board_identity", lambda: ("ScoreTime-1234", "pw12345678"))
+    monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+    f = Fake()
+    try:
+        sp.run(f, 0, "127.0.0.1")
+    except SystemExit:
+        pass
+    assert Fake.retried == 1 and f.ap is False
+
+
+def test_config_tolerates_hand_edits(tmp_path):
+    from scoretime import app as dev_app
+    p = tmp_path / "config.json"
+    p.write_text('{"hardware": {"gpio_slowdown": 2, "limit_refresh_rate_hz": 120,}, }')
+    cfg = dev_app.load_config(str(p))
+    assert cfg["hardware"]["limit_refresh_rate_hz"] == 120 and "config_error" not in cfg
+    p.write_text('{"hardware": {"gpio_slowdown": 2 "brightness": 50}}')
+    cfg = dev_app.load_config(str(p))
+    assert cfg["config_error"] == "LINE 1" and cfg["hardware"]["gpio_slowdown"] == 4
+    img = dev_app.build_frame_source(dev_app.State(), {**cfg, "state_file": str(tmp_path / "d.json"),
+                                                      "wifi_state_file": str(tmp_path / "w")}, 192)()
+    assert img.getbbox() is not None

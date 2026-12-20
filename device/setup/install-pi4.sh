@@ -55,6 +55,11 @@ echo "blacklist snd_bcm2835" > /etc/modprobe.d/blacklist-rgb-matrix.conf
 # Reserve CPU core 3 for the refresh thread -> less flicker.
 grep -q 'isolcpus=3' "$BOOT/cmdline.txt" || sed -i 's/$/ isolcpus=3/' "$BOOT/cmdline.txt"
 
+echo "==> Keep logs across reboots (capped at 50 MB)"
+mkdir -p /var/log/journal /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/scoretime.conf
+systemctl restart systemd-journald
+
 echo "==> Wi-Fi setup hotspot + captive portal"
 # NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
 # Pi so phones pop up the setup page automatically (captive portal).

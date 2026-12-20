@@ -124,6 +124,11 @@ for svc in hciuart.service bluetooth.service triggerhappy.service triggerhappy.s
   systemctl disable --now "$svc" 2>/dev/null || true
 done
 
+echo "==> Keep logs across reboots (capped at 50 MB)"
+mkdir -p /var/log/journal /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/scoretime.conf
+systemctl restart systemd-journald
+
 echo "==> Wi-Fi setup hotspot + captive portal"
 # NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
 # Pi so phones pop up the setup page automatically (captive portal).
