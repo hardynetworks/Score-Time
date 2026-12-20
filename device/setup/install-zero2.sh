@@ -13,7 +13,9 @@
 #   - service from scoretime-zero2.service (smaller Python memory footprint)
 #   - frees RAM and CPU for the display: GPU memory 16 MB (no monitor is used),
 #     Bluetooth off, keyboard-hotkey daemon off
-#   - sound off and CPU core 3 reserved for the LED refresh thread, as on the Pi 4
+#   - sound off and CPU core 3 reserved for the LED refresh thread, with interrupts
+#     and timer ticks kept off that core, Wi-Fi power saving off, fewer timers
+#   - limit_refresh_rate_hz 120: a steady refresh rate, so busy moments don't flicker
 # Reboot when it finishes.
 set -euo pipefail
 
@@ -63,6 +65,19 @@ if [ ! -f /etc/scoretime/config.json ]; then
   sed "s#https://score.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.zero2.example.json > /etc/scoretime/config.json
 else
   echo "    keeping existing /etc/scoretime/config.json (Zero 2 W defaults are in device/config.zero2.example.json)"
+  # add Zero 2 W settings that older installs don't have yet (never overwrites a value)
+  python3 - /etc/scoretime/config.json /opt/scoretime/device/config.zero2.example.json <<'PY'
+import json, sys
+path, example = sys.argv[1], sys.argv[2]
+cfg, ex = json.load(open(path)), json.load(open(example))
+hw = cfg.setdefault("hardware", {})
+added = [k for k in ("limit_refresh_rate_hz",) if k not in hw]
+for k in added:
+    hw[k] = ex["hardware"][k]
+if added:
+    json.dump(cfg, open(path, "w"), indent=2)
+    print("    added to config.json:", ", ".join(added))
+PY
 fi
 echo "d /run/scoretime 0755 root root -" > /etc/tmpfiles.d/scoretime.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/scoretime.conf
@@ -77,8 +92,24 @@ echo "==> LED timing tweaks"
 grep -q '^dtparam=audio=off' "$BOOT/config.txt" || sed -i 's/^dtparam=audio=on/dtparam=audio=off/' "$BOOT/config.txt"
 grep -q '^dtparam=audio=off' "$BOOT/config.txt" || echo 'dtparam=audio=off' >> "$BOOT/config.txt"
 echo "blacklist snd_bcm2835" > /etc/modprobe.d/blacklist-rgb-matrix.conf
-# Reserve CPU core 3 for the refresh thread -> less flicker.
-grep -q 'isolcpus=3' "$BOOT/cmdline.txt" || sed -i 's/$/ isolcpus=3/' "$BOOT/cmdline.txt"
+# Reserve CPU core 3 for the refresh thread and keep interrupts (Wi-Fi, SD card)
+# and kernel timer ticks off it -> no flicker when the board polls the server.
+# These are the settings the LED driver's README recommends.
+ISOL='isolcpus=domain,managed_irq,3 nohz_full=3 rcu_nocbs=3 irqaffinity=0,1,2'
+if ! grep -q 'nohz_full=3' "$BOOT/cmdline.txt"; then
+  sed -i -E 's/ ?isolcpus=[^ ]*//; s/ ?irqaffinity=[^ ]*//; s/ ?rcu_nocbs=[^ ]*//' "$BOOT/cmdline.txt"
+  sed -i "1 s/\$/ $ISOL/" "$BOOT/cmdline.txt"
+fi
+
+echo "==> Wi-Fi power saving off"
+# Power-save wake-ups on the Zero 2 W's Wi-Fi chip cause bursts of interrupts.
+mkdir -p /etc/NetworkManager/conf.d
+printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/scoretime-wifi-powersave.conf
+
+echo "==> Quieter background jobs"
+# Background apt/man-db jobs wake up at odd times and load the CPU and SD card;
+# the driver README lists jobs like these as a common cause of a short flicker.
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer man-db.timer 2>/dev/null || true
 
 echo "==> Zero 2 W memory and CPU tweaks"
 # No monitor is attached, so give the GPU the minimum and the rest to Linux.
