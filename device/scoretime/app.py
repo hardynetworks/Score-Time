@@ -33,6 +33,7 @@ from PIL import Image
 
 from . import alerts as alerts_mod
 from . import render
+from . import splash
 
 log = logging.getLogger("scoretime")
 
@@ -358,7 +359,31 @@ def apply_color_order(img: Image.Image, order: str | None) -> Image.Image:
     return Image.merge("RGB", [ch[c] for c in order])
 
 
-def build_frame_source(state: State, cfg, width: int):
+def board_color_order(state: State, saved: str | None) -> str | None:
+    """The app's color order once settings have arrived; until then the last one
+    we saw, so the boot logo already shows in the right colors."""
+    if "color_order" in state.settings or state._settings_seen:
+        return state.settings.get("color_order")
+    return saved
+
+
+def _read_color_order(path: Path) -> str | None:
+    try:
+        v = path.read_text().strip()
+        return v if v in COLOR_ORDERS else None
+    except OSError:
+        return None
+
+
+def _save_color_order(path: Path, order: str | None) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(order or "RGB")
+    except OSError as e:
+        log.warning("couldn't save color order: %s", e)
+
+
+def build_frame_source(state: State, cfg, width: int, clock=time.time):
     scroller = Scroller(width)
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
     logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
@@ -371,7 +396,11 @@ def build_frame_source(state: State, cfg, width: int):
         except Exception:
             return datetime.now().astimezone().tzinfo
 
+    boot_t0 = clock()
+
     def next_frame() -> Image.Image:
+        if cfg.get("splash", True) and clock() - boot_t0 < splash.SPLASH_SECONDS:
+            return splash.splash_frame(clock() - boot_t0, width=width)   # boot logo
         wifi, ap, psk, note = read_wifi_state(cfg["wifi_state_file"])
         step = scroll_px_per_s(state.settings, cfg) / cfg["fps"]
         if wifi == "HOTSPOT":
@@ -402,7 +431,8 @@ def build_frame_source(state: State, cfg, width: int):
         if state.color_test_until > time.time():
             return render.color_test_screen(width)
         if mode == "loading":
-            return render.message_screen("SCORE TIME", "LOADING SCORES...")
+            # keep the logo up while the first scores load
+            return splash.splash_frame(clock() - boot_t0, "LOADING SCORES...", width)
         if mode == "error" and not games:
             return render.message_screen(msg or "ERROR", "RETRYING...", color=render.RED)
         show_logos = state.settings.get("logos", True) is not False
@@ -464,16 +494,20 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
         inject_test_alert(state)
     t = threading.Thread(target=data_loop, args=(source, state, stop), daemon=True)
     t.start()
-    next_frame = build_frame_source(state, cfg, backend.width)
+    n = 0
+    dt = 1.0 / cfg["fps"]
+    # tests and GIF export render as fast as they can, so they run on frame time
+    clock = time.time if frames is None else (lambda: n * dt)
+    next_frame = build_frame_source(state, cfg, backend.width, clock)
+    order_path = Path(cfg["state_file"]).parent / "color_order"
+    saved_order = _read_color_order(order_path)
     def tz_now():
         name = state.settings.get("timezone") or cfg.get("timezone")
         try:
             return datetime.now(ZoneInfo(name)) if name else datetime.now()
         except Exception:
             return datetime.now()
-    dt = 1.0 / cfg["fps"]
     last_brightness = None
-    n = 0
     try:
         while frames is None or n < frames:
             t0 = time.time()
@@ -483,7 +517,11 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
                     backend.set_brightness(b)
                     last_brightness = b
             img = next_frame()
-            backend.show(apply_color_order(img, state.settings.get("color_order")))
+            order = board_color_order(state, saved_order)
+            if order != saved_order:
+                _save_color_order(order_path, order)
+                saved_order = order
+            backend.show(apply_color_order(img, order))
             if on_frame:
                 on_frame(img)
             n += 1
@@ -502,6 +540,7 @@ def main(argv=None):
     p.add_argument("--server", help="override server_url")
     p.add_argument("--gif", help="render N frames to an animated GIF and exit (no display)")
     p.add_argument("--frames", type=int, default=400)
+    p.add_argument("--splash", action="store_true", help="include the boot logo in --gif output")
     p.add_argument("--test-alert", action="store_true", help="play a score alert right away")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -521,6 +560,7 @@ def main(argv=None):
 
     from . import display
     if args.gif:
+        cfg["splash"] = args.splash
         frames: list[Image.Image] = []
         dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
                                   "set_brightness": lambda s, b: None})()

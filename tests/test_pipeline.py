@@ -634,3 +634,30 @@ def test_scroll_speed_and_color_order():
     assert r["scroll_pps"] == 6 and r["color_order"] == "RBG"
     s = c.get("/api/device/feed", headers=h).json()["settings"]
     assert s["scroll_pps"] == 6 and s["color_order"] == "RBG"
+
+
+def test_boot_splash_and_saved_color_order(tmp_path):
+    """Boot logo animates for its first seconds, then the board moves on; the last
+    color order is remembered so the logo shows in the right colors on the next boot."""
+    from scoretime import app as dev_app, splash
+    frames = [splash.splash_frame(t / 10) for t in range(1, 70)]
+    assert all(im.size == (192, 32) and im.getbbox() for im in frames)
+    assert len({im.tobytes() for im in frames}) > 50
+    assert splash.splash_frame(1.5).tobytes() == splash.splash_frame(1.5).tobytes()
+
+    cfg = dev_app.load_config(None)
+    cfg.update(source="demo", state_file=str(tmp_path / "device.json"),
+               wifi_state_file=str(tmp_path / "wifi_state"))
+    shown = []
+    dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                              "set_brightness": lambda s, b: None})()
+    dev_app.run(cfg, dummy, frames=260, on_frame=shown.append)
+    assert shown[10].tobytes() == splash.splash_frame(10 / cfg["fps"]).tobytes()
+    assert shown[-1].tobytes() != splash.splash_frame(259 / cfg["fps"]).tobytes()
+
+    order = tmp_path / "color_order"
+    order.write_text("RBG")
+    st = dev_app.State()
+    assert dev_app.board_color_order(st, dev_app._read_color_order(order)) == "RBG"
+    st.set_games([], settings={"color_order": "GRB"})
+    assert dev_app.board_color_order(st, "RBG") == "GRB"
