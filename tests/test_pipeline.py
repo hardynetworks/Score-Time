@@ -716,6 +716,25 @@ def test_config_tolerates_hand_edits(tmp_path):
     assert img.getbbox() is not None
 
 
+def test_captive_dns_check_and_led_hint(monkeypatch):
+    import socket
+    import struct
+    import threading
+    from scoretime import setup_portal as sp
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("127.0.0.1", 0))
+
+    def serve():
+        d, a = srv.recvfrom(512)
+        srv.sendto(d[:2] + b"\x81\x80" + d[4:6] + b"\x00\x01\x00\x00\x00\x00" + d[12:] + b"\xc0\x0c"
+                   + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([10, 42, 0, 1]), a)
+    threading.Thread(target=serve, daemon=True).start()
+    assert sp.dns_lookup("connectivitycheck.gstatic.com", "127.0.0.1", port=srv.getsockname()[1]) == "10.42.0.1"
+    srv.close()
+    # the hotspot screen alternates with the "open 10.42.0.1" hint
+    assert render.message_screen("THEN OPEN 10.42.0.1", "TURN MOBILE DATA OFF").getbbox()
+
+
 def test_software_update_settings_and_status():
     from fastapi.testclient import TestClient
     import app as server

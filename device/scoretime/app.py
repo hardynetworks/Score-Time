@@ -441,6 +441,8 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
         if wifi == "HOTSPOT":
             if note == "RETRY" and int(time.time()) % 8 < 3:
                 return render.message_screen("COULDN'T JOIN YOUR WIFI", "JOIN SETUP WIFI AND TRY AGAIN", color=render.RED)
+            if int(time.time()) % 12 >= 8:       # every 12 s: how to reach the setup page
+                return render.message_screen("THEN OPEN 10.42.0.1", "TURN MOBILE DATA OFF")
             return render.message_screen(f"JOIN WIFI: {ap}", f"PASSWORD: {psk}")
         if wifi == "CONNECTING":
             return render.message_screen("CONNECTING TO WIFI...", ap.replace("_", " "))

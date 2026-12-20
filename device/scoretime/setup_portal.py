@@ -231,6 +231,7 @@ class Portal:
 
             def do_GET(self):
                 portal.last_seen = time.time()
+                log.info("portal GET %s%s from %s", self.headers.get("Host", "?"), self.path, self.client_address[0])
                 # Any URL (Apple /hotspot-detect.html, Android /generate_204, Windows
                 # /connecttest.txt...) gets the portal, so phones pop it up automatically.
                 if self.headers.get("Host", "").split(":")[0] not in (AP_ADDR, "localhost", "127.0.0.1") \
@@ -264,6 +265,49 @@ class Portal:
             self.httpd = None
 
 
+def dns_lookup(name: str, server: str, timeout: float = 3.0, port: int = 53) -> str | None:
+    """Minimal DNS A query (stdlib only); returns the first IPv4 answer or None."""
+    import socket
+    import struct
+    qid = int(time.time() * 1000) & 0xFFFF
+    q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+        sk.settimeout(timeout)
+        try:
+            sk.sendto(q, (server, port))
+            data = sk.recv(512)
+        except OSError:
+            return None
+    if len(data) < 12 or struct.unpack(">H", data[6:8])[0] == 0:
+        return None
+    i = len(q)                                   # answers follow the echoed question
+    while i + 12 <= len(data):
+        if data[i] & 0xC0 == 0xC0:
+            i += 2
+        else:
+            while data[i]:
+                i += data[i] + 1
+            i += 1
+        rtype, _, _, rdlen = struct.unpack(">HHIH", data[i:i + 10])
+        i += 10
+        if rtype == 1 and rdlen == 4:
+            return ".".join(str(b) for b in data[i:i + 4])
+        i += rdlen
+    return None
+
+
+def check_captive_dns() -> None:
+    """Phones only pop up the setup page if every name resolves to the Pi."""
+    time.sleep(2)                                 # give NetworkManager's dnsmasq a moment
+    got = dns_lookup("connectivitycheck.gstatic.com", AP_ADDR)
+    if got == AP_ADDR:
+        log.info("captive DNS ok (any name -> %s)", AP_ADDR)
+    else:
+        log.warning("captive DNS NOT working: connectivitycheck.gstatic.com -> %s (want %s); "
+                    "check /etc/NetworkManager/dnsmasq-shared.d/scoretime-captive.conf", got, AP_ADDR)
+
+
 def run(nm: NM, port: int, host: str):
     ssid, psk = board_identity()
     offline_since = None if nm.has_saved_wifi() else 0.0   # never set up -> hotspot right away
@@ -294,6 +338,8 @@ def run(nm: NM, port: int, host: str):
         write_state("HOTSPOT", ssid, psk, "RETRY" if last_error else "")
         portal.start()
         log.info("setup hotspot %s up, portal on :%d", ssid, port)
+        if not isinstance(nm, FakeNM):
+            check_captive_dns()
         ap_since = time.time()
         while portal.pending is None:
             time.sleep(1)
