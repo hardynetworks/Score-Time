@@ -35,6 +35,7 @@ from PIL import Image
 from . import alerts as alerts_mod
 from . import render
 from . import splash
+from . import tuning
 from . import updater as updater_mod
 
 log = logging.getLogger("scoretime")
@@ -131,6 +132,7 @@ class State:
         self.ticker: list[dict] = []     # stock / crypto quotes
         self.fantasy: dict | None = None # Sleeper league matchups
         self.color_test_until = 0.0      # show the color test pattern after the color order changes
+        self.flicker_test_until = 0.0    # show the flicker test pattern (after a display change or on request)
         self._settings_seen = False
         self._snapshot: dict[str, tuple] = {}
         self._shown_msgs: set[str] = set()
@@ -157,6 +159,10 @@ class State:
             # changed in the app (not at boot): show the color test so the user can check it
             if self._settings_seen and new_settings.get("color_order") != self.settings.get("color_order"):
                 self.color_test_until = time.time() + COLOR_TEST_SECONDS
+            # "Show test pattern" in the app
+            new_test = (new_settings.get("display") or {}).get("test")
+            if self._settings_seen and new_test and new_test != (self.settings.get("display") or {}).get("test"):
+                self.flicker_test_until = time.time() + tuning.TEST_SECONDS
             self._settings_seen = True
         self.update(mode="games", games=games, **kw)
 
@@ -450,6 +456,9 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             return render.message_screen("DETAILS ON SD CARD:", "SCORETIME-WIFI-LOG.TXT", color=render.RED)
         if wifi == "CONNECTING":
             return render.message_screen("CONNECTING TO WIFI...", ap.replace("_", " "))
+        if state.flicker_test_until > time.time():
+            label = DISPLAY_MODE_LABELS.get((state.settings.get("display") or {}).get("mode") or "board", "")
+            return render.flicker_test_screen(clock() - boot_t0, label, width)
         if mode_now := night_mode(state.settings, datetime.now(tz())):
             if mode_now == "blank":
                 with state.lock:
@@ -507,6 +516,18 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
     return next_frame
 
 
+DISPLAY_MODE_LABELS = {"board": "STANDARD", "steady": "STEADY", "extra_steady": "EXTRA STEADY",
+                       "camera": "CAMERA", "custom": "CUSTOM"}
+
+
+def wanted_tuning(state: State) -> dict | None:
+    """Driver options the app asks for, or None until the app's settings have arrived."""
+    with state.lock:
+        if state.mode != "games":        # mode and settings change together, under the lock
+            return None
+        return tuning.overrides(state.settings.get("display"))
+
+
 def inject_test_alert(state: State) -> None:
     """Queue a fake scoring play on the first game shown (for --test-alert / demos)."""
     with state.lock:
@@ -516,8 +537,13 @@ def inject_test_alert(state: State) -> None:
             state.alert_queue.append({"game": g, "side": "home", "team": g["home"], "label": label})
 
 
-def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False):
+def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False,
+        tuning_path: Path | None = None, running_tuning: dict | None = None, flicker_test=False):
+    """Returns "restart" when the app changed the flicker settings: the LED driver only
+    takes those when it starts, so the caller exits and systemd starts us again."""
     state = State()
+    if flicker_test:
+        state.flicker_test_until = time.time() + tuning.TEST_SECONDS
     src = cfg["source"]
     source = CloudSource(cfg, state) if src == "cloud" else LocalSource(cfg, state, demo=(src == "demo"))
     stop = threading.Event()
@@ -557,6 +583,18 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
                 if b and b != last_brightness:            # 0 = night "screen off": frames are black instead
                     backend.set_brightness(b)
                     last_brightness = b
+            if tuning_path is not None and n % 40 == 20 and src == "cloud":
+                want = wanted_tuning(state)
+                if want is not None and want != (running_tuning or {}):
+                    log.info("display settings changed to %s; restarting the LED driver", want or "config.json")
+                    if not tuning.save(tuning_path, want):
+                        tuning_path = None           # can't keep them: stay on the current ones
+                        continue
+                    tuning.mark_test(tuning_path)
+                    img = render.message_screen("APPLYING DISPLAY SETTINGS", "BACK IN A FEW SECONDS")
+                    backend.show(apply_color_order(img, board_color_order(state, saved_order)))
+                    time.sleep(1.5)
+                    return "restart"
             img = next_frame()
             order = board_color_order(state, saved_order)
             if order != saved_order:
@@ -610,16 +648,31 @@ def main(argv=None):
         frames[0].save(args.gif, save_all=True, append_images=frames[1::2], duration=50, loop=0)
         print(f"wrote {args.gif} ({len(frames[::2])} frames)")
         return
+    tuning_path = running = None
+    flicker_test = False
     if args.sim:
         backend = display.TerminalBackend()
     else:
-        backend = display.MatrixBackend(cfg["hardware"])
+        # flicker settings from the app go on top of config.json's "hardware"
+        tuning_path = Path(cfg["state_file"]).parent / "display_tuning.json"
+        running = tuning.load(tuning_path)
+        flicker_test = tuning.take_test_mark(tuning_path)
+        if flicker_test:
+            cfg["splash"] = False            # restarted for new settings: go straight to the test pattern
+        if running:
+            log.info("display settings from the app: %s", running)
+        backend = display.MatrixBackend({**cfg["hardware"], **running})
     if args.png:
         backend = display.MultiBackend(backend, display.PngBackend(args.png))
+    result = None
     try:
-        run(cfg, backend, test_alert=args.test_alert)
+        result = run(cfg, backend, test_alert=args.test_alert, tuning_path=tuning_path,
+                     running_tuning=running, flicker_test=flicker_test)
     except KeyboardInterrupt:
         pass
     finally:
         if args.sim:
             print("\x1b[0m\x1b[?25h")
+    if result == "restart":
+        log.info("exiting so the service restarts with the new display settings")
+        raise SystemExit(0)

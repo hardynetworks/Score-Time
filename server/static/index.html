@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -719,6 +719,39 @@ function playersCard(el, sel, saveSel, teamCache) {
   draw();
 }
 
+function flickerSettings(dev, put) {
+  const cur = dev.settings.display || {};
+  const pick = { mode: cur.mode || "board" };
+  for (const [k, , , , , def] of DISPLAY_KNOBS) pick[k] = cur[k] ?? def;
+  const modes = document.getElementById("flkModes"), custom = document.getElementById("flkCustom");
+  const draw = () => {
+    modes.innerHTML = DISPLAY_MODES.map(([v, l, d]) => `<label class="row" style="gap:10px;align-items:flex-start;cursor:pointer">
+        <input type="radio" name="flk" value="${v}" ${pick.mode === v ? "checked" : ""} style="margin-top:3px">
+        <span>${l}${(cur.mode || "board") === v ? ' <span class="muted">· on the board now</span>' : ""}<div class="muted">${d}</div></span></label>`).join("");
+    custom.classList.toggle("hidden", pick.mode !== "custom");
+    custom.innerHTML = DISPLAY_KNOBS.map(([k, l, mn, mx, st, , fmt, d]) => `<label class="field">${l} <span data-kv="${k}" style="color:var(--text)">${fmt(pick[k])}</span>
+        <input type="range" data-knob="${k}" min="${mn}" max="${mx}" step="${st}" value="${pick[k]}"><span class="muted">${d}</span></label>`).join("");
+    modes.querySelectorAll("input[name=flk]").forEach(r => r.onchange = () => { pick.mode = r.value; draw(); });
+    custom.querySelectorAll("[data-knob]").forEach(r => r.oninput = () => {
+      const k = r.dataset.knob, fmt = DISPLAY_KNOBS.find(x => x[0] === k)[6];
+      pick[k] = +r.value; custom.querySelector(`[data-kv="${k}"]`).textContent = fmt(pick[k]); });
+  };
+  draw();
+  const body = extra => { const b = { mode: pick.mode, ...extra };
+    if (pick.mode === "custom") for (const [k] of DISPLAY_KNOBS) b[k] = pick[k];
+    else for (const [k] of DISPLAY_KNOBS) if (cur[k] != null) b[k] = cur[k];   // keep custom values for later
+    return b; };
+  document.getElementById("flkSave").onclick = async () => {
+    await put({ display: body() }); Object.assign(cur, dev.settings.display || {}); draw();
+    toast(dev.online || DEMO ? "Saved. The board restarts, then shows a test pattern" : "Saved. The board applies it when it comes online");
+  };
+  document.getElementById("flkTest").onclick = async () => {
+    if (!dev.online && !DEMO) return toast("The board is offline. Plug it in and try again.");
+    await put({ display: { ...(dev.settings.display || { mode: "board" }), test: Date.now() / 1000 } });
+    toast("The board shows the test pattern for 20 seconds");
+  };
+}
+
 // Scroll speed slider: LED pixels per second, finer steps at the slow end.
 const SPEED_STEPS = [4, 6, 8, 10, 12, 15, 18, 22, 26, 30, 35, 40, 50, 60, 70, 80, 100, 120, 140, 160];
 const timeAgo = t => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60));
@@ -728,6 +761,20 @@ const speedStep = pps => SPEED_STEPS.reduce((best, v, i) => Math.abs(v - pps) < 
 const speedLabel = pps => (pps <= 10 ? "Very slow" : pps <= 22 ? "Slow" : pps <= 40 ? "Medium" : pps <= 80 ? "Fast" : "Very fast") + ` (${pps} px/s)`;
 const COLOR_ORDERS = [["RGB", "RGB (standard)"], ["RBG", "RBG (green and blue swapped)"], ["GRB", "GRB (red and green swapped)"],
   ["BGR", "BGR (red and blue swapped)"], ["GBR", "GBR"], ["BRG", "BRG"]];
+
+// Flicker fix: presets for the LED driver's timing options (the board restarts to apply them).
+const DISPLAY_MODES = [
+  ["board", "Standard", "Uses the settings from the board's config file. Pick this if the screen already looks fine."],
+  ["steady", "Steady (recommended)", "Locks the refresh rate at 120 Hz so it stops shimmering. This is what fixed the Pi Zero 2 W."],
+  ["extra_steady", "Extra steady", "Locks it at 90 Hz with slightly fewer color shades. Try this if Steady still flickers."],
+  ["camera", "Camera friendly", "Fastest refresh, so phone cameras don't show rolling bands. May shimmer more to the eye on a Pi Zero."],
+  ["custom", "Custom", "Set each driver option yourself."]];
+const DISPLAY_KNOBS = [
+  ["limit_refresh_rate_hz", "Refresh rate limit", 0, 300, 10, 120, v => v ? `${v} Hz` : "No limit", "Lower and steadier fixes shimmer. 0 means as fast as possible."],
+  ["pwm_bits", "Color depth", 1, 11, 1, 10, v => `${v} bits`, "Fewer bits refresh faster but show fewer shades."],
+  ["pwm_lsb_nanoseconds", "Pulse length", 50, 300, 10, 130, v => `${v} ns`, "Shorter refreshes faster; too short makes dim colors uneven."],
+  ["gpio_slowdown", "GPIO slowdown", 0, 5, 1, 2, v => `${v}`, "Raise it if you see sparkles or garbled pixels. Pi Zero 2 W: 2, Pi 4: 4."],
+  ["pwm_dither_bits", "Dithering", 0, 2, 1, 0, v => v ? `${v}` : "Off", "Trades a little shade accuracy for a faster refresh."]];
 
 function settingsTab(el, dev, refreshPreview = () => {}) {
   const s = dev.settings, id = dev.id;
@@ -793,6 +840,14 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
       <div id="upStatus" class="muted"></div>
       <button class="btn" id="upNow" type="button">Check for updates now</button>
     </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px" id="flkCard">
+      <div><strong>Screen flicker fix</strong><div class="muted">If the board shimmers, flickers or shows sparkles, try another setting. The board restarts for a few seconds, then shows a test pattern for 20 seconds so you can compare.</div></div>
+      <div id="flkModes" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div id="flkCustom" style="display:flex;flex-direction:column;gap:14px"></div>
+      <div class="row"><button class="btn" id="flkSave" type="button" style="flex:1">Apply to board</button>
+        <button class="gmb" id="flkTest" type="button">Show test pattern</button></div>
+      <div class="muted" style="font-size:12px">Still flickering? A steady 5 V power supply with enough amps (about 4 A per panel at full white) and lower brightness help too.</div>
+    </div>
     <div class="card muted">Board ID: ${esc(id)} · ${dev.online ? "Online" : "Offline"}</div>
     <button class="btn danger" id="unpair">Remove this display</button>`;
   const put = async body => { const d = await api("PUT", `/api/me/devices/${id}/settings`, body); Object.assign(dev, d); return d; };
@@ -806,6 +861,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
   sp.oninput = () => { spLabel(); preview.pps = SPEED_STEPS[+sp.value]; };
   sp.onchange = () => put({ scroll_pps: SPEED_STEPS[+sp.value] });
   document.getElementById("co").onchange = async e => { await put({ color_order: e.target.value }); toast("Saved. Check the color test on the board"); };
+  flickerSettings(dev, put);
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   const upStatus = () => {
     const st = dev.status || {}, v = st.version ? st.version.slice(0, 7) : "", ago = st.checked ? timeAgo(st.checked) : "";

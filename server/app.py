@@ -703,6 +703,17 @@ class FantasyIn(BaseModel):
     enabled: bool = True
 
 
+class DisplayIn(BaseModel):
+    """Flicker fix settings. The board restarts its LED driver when these change."""
+    mode: str = Field(default="board", pattern=r"^(board|steady|extra_steady|camera|custom)$")
+    gpio_slowdown: int | None = Field(default=None, ge=0, le=5)
+    pwm_bits: int | None = Field(default=None, ge=1, le=11)
+    pwm_lsb_nanoseconds: int | None = Field(default=None, ge=50, le=300)
+    limit_refresh_rate_hz: int | None = Field(default=None, ge=0, le=500)
+    pwm_dither_bits: int | None = Field(default=None, ge=0, le=2)
+    test: float | None = None          # "Show test pattern": the board shows it when this changes
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
@@ -722,6 +733,7 @@ class SettingsIn(BaseModel):
     ticker: TickerIn | None = None
     fantasy: FantasyIn | None = None
     night: NightIn | None = None
+    display: DisplayIn | None = None   # flicker fix settings
     auto_update: bool | None = None    # install new Score Time software from GitHub automatically (overnight)
 
 
@@ -735,6 +747,8 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
+        if body.display is not None:
+            s["display"] = body.display.model_dump(exclude_none=True)
         if body.night is not None:
             s["night"] = body.night.model_dump()
         if body.weather is not None:

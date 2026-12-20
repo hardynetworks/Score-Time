@@ -867,3 +867,70 @@ def test_boot_partition_wifi_file_and_log(tmp_path, monkeypatch):
     sp.boot_log("hotspot failed (try 1): radio off", sp.FakeNM())
     text = (tmp_path / "scoretime-wifi-log.txt").read_text()
     assert "radio off" in text and "(dry run)" in text
+
+
+def test_flicker_settings(tmp_path):
+    """App flicker presets become LED driver options; a change saves them and restarts the driver."""
+    from fastapi.testclient import TestClient
+    import app as server
+    from scoretime import app as dev_app
+    from scoretime import tuning
+    assert tuning.overrides(None) == {} and tuning.overrides({"mode": "board"}) == {}
+    assert tuning.overrides({"mode": "steady"})["limit_refresh_rate_hz"] == 120
+    assert tuning.overrides({"mode": "custom", "pwm_bits": 40, "gpio_slowdown": 2, "test": 5}) == {"pwm_bits": 11, "gpio_slowdown": 2}
+    assert tuning.overrides({"mode": "nonsense"}) == {}
+    p = tmp_path / "display_tuning.json"
+    assert tuning.load(p) == {}
+    assert tuning.save(p, {"pwm_bits": 9})
+    assert tuning.load(p) == {"pwm_bits": 9}
+    tuning.mark_test(p)
+    assert tuning.take_test_mark(p) and not tuning.take_test_mark(p)
+    assert render.flicker_test_screen(3.0, "STEADY").size == (192, 32)
+
+    # render loop: nothing happens until the app's settings arrive, then a change restarts
+    cfg = dev_app.load_config(None)
+    cfg["state_file"] = str(tmp_path / "device.json")
+    cfg["wifi_state_file"] = str(tmp_path / "wifi")
+    cfg["splash"] = False
+
+    class Src:
+        def __init__(self, cfg, state):
+            self.state = state
+
+        def poll(self):
+            self.state.set_games([], settings={"display": {"mode": "steady"}})
+            return 60
+
+    dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                              "set_brightness": lambda s, b: None})()
+    orig, orig_sleep = dev_app.CloudSource, dev_app.time.sleep
+    dev_app.CloudSource = Src
+    dev_app.time.sleep = lambda s: None
+    try:
+        assert dev_app.run(cfg, dummy, frames=100, tuning_path=p, running_tuning={"pwm_bits": 9}) == "restart"
+        assert tuning.load(p) == tuning.PRESETS["steady"] and tuning.take_test_mark(p)
+        # already running those: no restart
+        assert dev_app.run(cfg, dummy, frames=100, tuning_path=p, running_tuning=tuning.PRESETS["steady"]) is None
+    finally:
+        dev_app.CloudSource, dev_app.time.sleep = orig, orig_sleep
+
+    # "Show test pattern" shows it, without a restart
+    st = dev_app.State()
+    st.set_games([], settings={"display": {"mode": "steady"}})
+    st.set_games([], settings={"display": {"mode": "steady", "test": 1.0}})
+    assert st.flicker_test_until > time.time()
+
+    # server validation
+    c = TestClient(server.app)
+    d = c.post("/api/device/register", json={"hardware_id": "pi-flicker"}).json()
+    h = {"X-Device-Id": d["device_id"], "X-Device-Secret": d["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "flicker@example.com", "password": "goteam1234"})
+    dv = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{dv['id']}/settings"
+    assert c.put(url, json={"display": {"mode": "wobbly"}}).status_code == 422
+    assert c.put(url, json={"display": {"mode": "custom", "pwm_bits": 12}}).status_code == 422
+    r = c.put(url, json={"display": {"mode": "custom", "pwm_bits": 9, "limit_refresh_rate_hz": 100}}).json()["settings"]
+    assert r["display"] == {"mode": "custom", "pwm_bits": 9, "limit_refresh_rate_hz": 100}
+    s = c.get("/api/device/feed", headers=h).json()["settings"]
+    assert s["display"]["pwm_bits"] == 9
