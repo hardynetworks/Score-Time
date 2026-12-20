@@ -733,3 +733,126 @@ def test_captive_dns_check_and_led_hint(monkeypatch):
     srv.close()
     # the hotspot screen alternates with the "open 10.42.0.1" hint
     assert render.message_screen("THEN OPEN 10.42.0.1", "TURN MOBILE DATA OFF").getbbox()
+
+
+def test_software_update_settings_and_status():
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-up"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "updates@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    assert d["status"] == {}
+    r = c.put(f"/api/me/devices/{d['id']}/settings", json={"auto_update": False}).json()
+    assert r["settings"]["auto_update"] is False
+    r = c.post(f"/api/me/devices/{d['id']}/update-check").json()
+    req = r["settings"]["update_request"]
+    assert req > 0 and c.get("/api/device/feed", headers=h).json()["settings"]["update_request"] == req
+    assert c.post("/api/device/status", json={"version": "a" * 40, "update_state": "up_to_date", "can_update": True}).status_code == 422
+    assert c.post("/api/device/status", headers=h, json={"version": "a" * 41}).status_code == 422
+    assert c.post("/api/device/status", headers=h, json={"version": "a" * 40, "update_state": "up_to_date",
+                                                          "checked": 123.0, "can_update": True}).json() == {"ok": True}
+    st = next(x for x in c.get("/api/me/devices").json() if x["id"] == d["id"])["status"]
+    assert st["version"] == "a" * 40 and st["update_state"] == "up_to_date" and st["reported"] > 0
+
+
+def test_updater_decides_when_to_check(tmp_path):
+    from scoretime import updater
+    night, day = datetime(2026, 12, 20, 3, 0), datetime(2026, 12, 20, 15, 0)
+    now = 1_000_000.0
+    fresh, stale, old = {"checked": now - 3600}, {"checked": now - 21 * 3600}, {"checked": now - 49 * 3600}
+    assert updater.should_auto_check({}, stale, now, night, live=False)
+    assert not updater.should_auto_check({}, fresh, now, night, live=False)
+    assert not updater.should_auto_check({}, stale, now, night, live=True)
+    assert not updater.should_auto_check({"auto_update": False}, old, now, night, live=False)
+    assert not updater.should_auto_check({}, stale, now, day, live=False)
+    assert updater.should_auto_check({}, old, now, day, live=False)
+    assert not updater.should_auto_check({}, {**old, "state": "updating"}, now, day, live=False)
+
+    script = tmp_path / "scoretime-update"
+    script.write_text("#!/bin/sh\n")
+    (tmp_path / "VERSION").write_text("b" * 40 + "\n")
+    started, posted = [], []
+    u = updater.Updater(posted.append, updater=script, version_file=tmp_path / "VERSION",
+                        status_file=tmp_path / "status.json", handled_file=tmp_path / "handled",
+                        start=lambda: started.append(1))
+    (tmp_path / "status.json").write_text(json.dumps({"state": "up_to_date", "checked": now - 3600}))
+    u.tick({"update_request": now - 10}, live=False, local=day, now=now)
+    assert started == [1] and posted[-1]["version"] == "b" * 40 and posted[-1]["can_update"] is True
+    u._started_at = 0
+    u.tick({"update_request": now - 10}, live=False, local=day, now=now + 5)    # same request: not again
+    assert started == [1] and len(posted) == 1                                  # unchanged status: not re-sent
+    u.tick({"update_request": now + 100}, live=False, local=day, now=now + 200)  # new press
+    assert started == [1, 1]
+    u2 = updater.Updater(posted.append, updater=tmp_path / "missing", start=lambda: started.append(2),
+                         version_file=tmp_path / "VERSION", status_file=tmp_path / "status.json",
+                         handled_file=tmp_path / "handled2")
+    u2.tick({"update_request": now + 500}, live=False, local=night, now=now + 600)
+    assert 2 not in started and posted[-1]["can_update"] is False
+
+
+def test_update_script_installs_and_rolls_back(tmp_path):
+    """Runs device/setup/scoretime-update against a fake board: fake GitHub, fake installer."""
+    import shutil
+    import subprocess
+    import tarfile
+    if not shutil.which("rsync"):
+        import pytest
+        pytest.skip("rsync not installed")
+    src = os.path.join(ROOT, "device", "setup", "scoretime-update")
+    text = open(src).read()
+    root = tmp_path / "root"
+    for d in ("opt/scoretime", "etc/scoretime", "var/lib/scoretime", "var/log", "boot/firmware", "bin"):
+        (root / d).mkdir(parents=True)
+    (root / "opt/scoretime/VERSION").write_text("a" * 40 + "\n")
+    (root / "opt/scoretime/old.txt").write_text("old")
+    (root / "boot/firmware/config.txt").write_text("x\n")
+    (root / "boot/firmware/cmdline.txt").write_text("y\n")
+    # the "new version" on GitHub: its installer copies itself in and writes VERSION
+    new = tmp_path / "pkg" / "score-time-x"
+    (new / "device/setup").mkdir(parents=True)
+    (new / "device/setup/install.sh").write_text(
+        f'set -e\n[ -f "{tmp_path}/fail" ] && exit 1\n'
+        f'rsync -a --delete "$(dirname "$0")/../../" "{root}/opt/scoretime/"\n'
+        f'echo "$SCORETIME_VERSION" > "{root}/opt/scoretime/VERSION"\n')
+    with tarfile.open(tmp_path / "new.tgz", "w:gz") as tf:
+        tf.add(new, arcname="score-time-x")
+    latest = "c" * 40
+    fake = root / "bin"
+    (fake / "curl").write_text(f'#!/bin/sh\ncase "$*" in *api.github.com*) echo {latest};; *codeload*) cat "{tmp_path}/new.tgz";; esac\n')
+    (fake / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path}/systemctl.log"\n')
+    (fake / "id").write_text("#!/bin/sh\necho 0\n")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    for a, b in (("/opt/scoretime", f"{root}/opt/scoretime"), ("/etc/scoretime", f"{root}/etc/scoretime"),
+                 ("/var/lib/scoretime", f"{root}/var/lib/scoretime"), ("/var/log/", f"{root}/var/log/"),
+                 ("/boot/firmware", f"{root}/boot/firmware"), ("BOOT=/boot;", f"BOOT={root}/boot;")):
+        text = text.replace(a, b)
+    script = tmp_path / "upd.sh"
+    script.write_text(text)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    status = root / "var/lib/scoretime/update-status.json"
+
+    r = subprocess.run(["bash", str(script), "--check"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "Update available" in r.stdout
+    assert json.loads(status.read_text())["state"] == "update_available"
+
+    (tmp_path / "fail").write_text("1")
+    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert (root / "opt/scoretime/VERSION").read_text().startswith("a" * 40)       # old version kept
+    assert json.loads(status.read_text())["state"] == "failed"
+
+    (tmp_path / "fail").unlink()
+    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (root / "opt/scoretime/VERSION").read_text().strip() == latest
+    assert not (root / "opt/scoretime/old.txt").exists()
+    st = json.loads(status.read_text())
+    assert st["state"] == "updated" and st["latest"] == latest and st["checked"] > 0
+    assert "restart scoretime.service" in (tmp_path / "systemctl.log").read_text()
+
+    r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "Up to date" in r.stdout

@@ -34,9 +34,14 @@ cleanup_swap() {
   fi
 }
 trap cleanup_swap EXIT
+# A software update (SCORETIME_UPDATE=1) keeps the LED driver that's already built.
+NEED_DRIVER=1
+if [ -n "${SCORETIME_UPDATE:-}" ] && /opt/scoretime/venv/bin/python -c 'import rgbmatrix' 2>/dev/null; then
+  NEED_DRIVER=""
+fi
 mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
 swap_kb=$(awk '/SwapTotal/ {print $2}' /proc/meminfo)
-if [ $((mem_kb + swap_kb)) -lt 1400000 ] && [ ! -f "$SWAP" ]; then
+if [ -n "$NEED_DRIVER" ] && [ $((mem_kb + swap_kb)) -lt 1400000 ] && [ ! -f "$SWAP" ]; then
   echo "==> Adding a temporary 1 GB swap file for the build"
   if fallocate -l 1G "$SWAP" 2>/dev/null || dd if=/dev/zero of="$SWAP" bs=1M count=1024 status=none; then
     chmod 600 "$SWAP" && mkswap "$SWAP" >/dev/null && swapon "$SWAP" \
@@ -46,7 +51,7 @@ fi
 
 echo "==> Packages"
 apt-get update
-apt-get install -y git python3-venv python3-dev cython3 cmake build-essential network-manager rsync dnsmasq-base
+apt-get install -y git python3-venv python3-dev cython3 cmake build-essential network-manager rsync dnsmasq-base curl
 
 echo "==> App -> /opt/scoretime"
 mkdir -p /opt/scoretime
@@ -55,8 +60,12 @@ python3 -m venv /opt/scoretime/venv
 /opt/scoretime/venv/bin/pip install --upgrade pip
 /opt/scoretime/venv/bin/pip install -r /opt/scoretime/device/requirements.txt
 
-echo "==> LED matrix driver (this is the slow part on a Zero 2 W, about 10-20 minutes)"
-bash "$REPO_DIR/device/setup/build-led-driver.sh"
+if [ -n "$NEED_DRIVER" ]; then
+  echo "==> LED matrix driver (this is the slow part on a Zero 2 W, about 10-20 minutes)"
+  bash "$REPO_DIR/device/setup/build-led-driver.sh"
+else
+  echo "==> LED matrix driver already installed (software update)"
+fi
 cleanup_swap
 
 echo "==> Config"
@@ -127,7 +136,8 @@ done
 echo "==> Keep logs across reboots (capped at 50 MB)"
 mkdir -p /var/log/journal /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/scoretime.conf
-systemctl restart systemd-journald
+# (skipped when building an SD card image in a chroot, where nothing is running)
+[ -d /run/systemd/system ] && systemctl restart systemd-journald || true
 
 echo "==> Wi-Fi setup hotspot + captive portal"
 # NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
@@ -140,6 +150,8 @@ systemctl daemon-reload
 systemctl enable NetworkManager.service scoretime-setup.service
 # Older images used dhcpcd/wpa_supplicant directly; NetworkManager must own Wi-Fi.
 systemctl disable --now dhcpcd.service 2>/dev/null || true
+
+source "$REPO_DIR/device/setup/install-updates.sh"
 
 echo
 echo "Done (Pi Zero 2 W). Reboot now: sudo reboot"

@@ -35,6 +35,7 @@ from PIL import Image
 from . import alerts as alerts_mod
 from . import render
 from . import splash
+from . import updater as updater_mod
 
 log = logging.getLogger("scoretime")
 
@@ -186,6 +187,20 @@ class CloudSource:
         self.server = cfg["server_url"].rstrip("/")
         self.creds_path = Path(cfg["state_file"])
         self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
+        self.updater = updater_mod.Updater(self._post_status)
+
+    def _headers(self) -> dict:
+        return {"X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]}
+
+    def _post_status(self, body: dict) -> None:
+        _http_json(f"{self.server}/api/device/status", "POST", body, headers=self._headers())
+
+    def _local_now(self, settings: dict) -> datetime:
+        name = settings.get("timezone") or self.cfg.get("timezone")
+        try:
+            return datetime.now(ZoneInfo(name)) if name else datetime.now()
+        except Exception:
+            return datetime.now()
 
     def _save(self):
         self.creds_path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +239,12 @@ class CloudSource:
             self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings),
                                  idle=feed.get("idle"), messages=self.state.take_messages(feed.get("messages") or []),
                                  players=feed.get("players") or [], ticker=feed.get("ticker") or [], fantasy=feed.get("fantasy"))
+            settings = feed.get("settings") or {}
+            try:
+                live = any(g.get("state") == "in" for g in feed.get("games", []))
+                self.updater.tick(settings, live, self._local_now(settings))
+            except Exception as e:
+                log.warning("update check skipped: %s", e)
         return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
 
 

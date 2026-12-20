@@ -87,6 +87,8 @@ def db():
 
 with db() as _c:
     _c.executescript(SCHEMA)
+    if "status" not in [r["name"] for r in _c.execute("PRAGMA table_info(devices)")]:
+        _c.execute("ALTER TABLE devices ADD COLUMN status TEXT")   # software version + update state the board reports
 
 
 def _h(s: str) -> str:
@@ -206,6 +208,25 @@ def device_set_claim_hash(body: ClaimHashIn, dev: sqlite3.Row = Depends(current_
             c.execute("UPDATE devices SET claim_hash=? WHERE id=?", (body.claim_hash, dev["id"]))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "claim token already used")
+    return {"ok": True}
+
+
+class DeviceStatusIn(BaseModel):
+    version: str = Field(default="", max_length=40)          # git commit the board runs ("" = unknown)
+    update_state: str = Field(default="", max_length=20)     # idle | checking | updating | up_to_date | updated | failed
+    latest: str = Field(default="", max_length=40)           # newest commit seen on GitHub
+    checked: float | None = None                             # unix time of the last check
+    error: str = Field(default="", max_length=200)
+    can_update: bool = False                                 # the updater is installed on this board
+
+
+@app.post("/api/device/status")
+def device_status(body: DeviceStatusIn, dev: sqlite3.Row = Depends(current_device)):
+    """The board reports which software it runs and how its last update check went."""
+    st = body.model_dump()
+    st["reported"] = time.time()
+    with db() as c:
+        c.execute("UPDATE devices SET status=? WHERE id=?", (json.dumps(st), dev["id"]))
     return {"ok": True}
 
 
@@ -486,8 +507,9 @@ def _device_out(row) -> dict[str, Any]:
     online = row["last_seen"] is not None and time.time() - row["last_seen"] < 180
     settings = json.loads(row["settings"])
     settings["messages"] = active_messages(settings)
+    status = json.loads(row["status"]) if "status" in row.keys() and row["status"] else {}
     return {"id": row["id"], "name": row["name"], "online": online, "last_seen": row["last_seen"],
-            "selection": json.loads(row["selection"]), "settings": settings}
+            "selection": json.loads(row["selection"]), "settings": settings, "status": status}
 
 
 @app.get("/api/leagues")
@@ -700,6 +722,7 @@ class SettingsIn(BaseModel):
     ticker: TickerIn | None = None
     fantasy: FantasyIn | None = None
     night: NightIn | None = None
+    auto_update: bool | None = None    # install new Score Time software from GitHub automatically (overnight)
 
 
 @app.put("/api/me/devices/{device_id}/settings")
@@ -708,7 +731,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
         for k in ("brightness", "speed", "scroll_pps", "color_order", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob",
-                  "idle_next", "idle_standings", "idle_weather"):
+                  "idle_next", "idle_standings", "idle_weather", "auto_update"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
@@ -724,6 +747,18 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
             s["ticker"] = t
         c.execute("UPDATE devices SET settings=?, name=COALESCE(?, name) WHERE id=?",
                   (json.dumps(s), body.name, device_id))
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    return _device_out(row)
+
+
+@app.post("/api/me/devices/{device_id}/update-check")
+def request_update_check(device_id: str, uid: int = Depends(current_user)):
+    """"Check for updates now": the board sees this on its next poll, checks GitHub and installs anything new."""
+    with db() as c:
+        row = _own_device(c, uid, device_id)
+        s = json.loads(row["settings"])
+        s["update_request"] = time.time()
+        c.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(s), device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
     return _device_out(row)
 
