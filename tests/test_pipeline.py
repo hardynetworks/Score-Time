@@ -636,6 +636,45 @@ def test_scroll_speed_and_color_order():
     assert s["scroll_pps"] == 6 and s["color_order"] == "RBG"
 
 
+def test_hotspot_settings_and_idle_retry(monkeypatch, tmp_path):
+    from scoretime import setup_portal as sp
+
+    class Rec(sp.NM):
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *args, timeout=60):
+            self.calls.append(args)
+            import subprocess
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+    nm = Rec()
+    nm.start_ap("ScoreTime-1234", "pw12345678")
+    add = next(c for c in nm.calls if c[:2] == ("con", "add"))
+    joined = " ".join(add)
+    assert "wifi-sec.pmf disable" in joined and "wifi-sec.proto rsn" in joined and "802-11-wireless.channel 6" in joined
+
+    # an idle hotspot with a saved Wi-Fi drops back to try home Wi-Fi again
+    class Fake(sp.FakeNM):
+        retried = 0
+        def has_saved_wifi(self): return True
+        def retry_saved(self):
+            Fake.retried += 1
+            raise SystemExit  # stop the endless loop
+    monkeypatch.setattr(sp, "SETUP_AFTER", 0)
+    monkeypatch.setattr(sp, "RETRY_HOME_AFTER", 0)
+    monkeypatch.setattr(sp, "STATE_FILE", str(tmp_path / "wifi_state"), raising=False)
+    monkeypatch.setattr(sp, "write_state", lambda *a, **k: None)
+    monkeypatch.setattr(sp, "board_identity", lambda: ("ScoreTime-1234", "pw12345678"))
+    monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+    f = Fake()
+    try:
+        sp.run(f, 0, "127.0.0.1")
+    except SystemExit:
+        pass
+    assert Fake.retried == 1 and f.ap is False
+
+
 def test_config_tolerates_hand_edits(tmp_path):
     from scoretime import app as dev_app
     p = tmp_path / "config.json"
