@@ -124,6 +124,24 @@ systemctl enable ssh 2>/dev/null || touch "$BOOT/ssh"
 printf 'board=%s\nbuilt=%s\n' "$BOARD" "$(date -u +%Y-%m-%dT%H:%MZ)" > /etc/scoretime/image-info
 CHROOT
 
+echo "==> Checking the image"
+chroot "$MNT" bash -s <<'CHECK'
+set +e
+echo "-- OS:"; grep PRETTY_NAME /etc/os-release
+echo "-- cmdline.txt:"; cat /boot/firmware/cmdline.txt
+echo "-- enabled units:"; ls /etc/systemd/system/multi-user.target.wants/ | tr '\n' ' '; echo
+echo "-- rfkill state:"; for f in /var/lib/systemd/rfkill/*; do echo "$f = $(cat "$f")"; done
+echo "-- NetworkManager state:"; cat /var/lib/NetworkManager/NetworkManager.state 2>/dev/null
+echo "-- NetworkManager conf:"; cat /etc/NetworkManager/NetworkManager.conf; ls -R /etc/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d 2>/dev/null
+echo "-- netplan:"; ls -l /etc/netplan /lib/netplan 2>/dev/null
+echo "-- cloud-init:"; ls /etc/cloud/cloud.cfg.d 2>/dev/null; ls /boot/firmware | tr '\n' ' '; echo
+echo "-- users:"; getent passwd 1000
+echo "-- rfkill-related units/scripts:"; grep -rl "rfkill" /usr/lib/systemd/system /etc/systemd/system /usr/lib/raspberrypi-sys-mods /usr/bin/raspi-config 2>/dev/null | head -20
+for u in scoretime.service scoretime-setup.service NetworkManager.service; do
+  [ -e "/etc/systemd/system/multi-user.target.wants/$u" ] || { echo "MISSING: $u not enabled"; exit 1; }
+done
+CHECK
+
 echo "==> Cleaning up"
 chroot "$MNT" apt-get clean
 rm -rf "$MNT/tmp/score-time" "$MNT/var/cache/scoretime" "$MNT/root/.cache" "$MNT/var/lib/apt/lists/"*
