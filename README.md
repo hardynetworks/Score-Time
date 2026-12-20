@@ -65,6 +65,35 @@ Preview the setup page on any computer with `cd device && python -m scoretime.se
 
 ## Installing on the Pi
 
+### Easiest: flash a ready-made image
+
+There's a ready-to-flash image for each board, with Raspberry Pi OS Lite (64-bit) and Score Time already installed:
+
+| Board | Image |
+|---|---|
+| Raspberry Pi 4 / 400 | `scoretime-pi4-YYYYMMDD.img.xz` |
+| Raspberry Pi Zero 2 W | `scoretime-zero2-YYYYMMDD.img.xz` |
+
+Get them from the [Releases page](https://github.com/hardynetworks/score-time/releases), or from the newest run of the **Pi images** workflow on the [Actions tab](https://github.com/hardynetworks/score-time/actions/workflows/pi-images.yml) (scroll to *Artifacts*; it downloads as a .zip holding the .img.xz).
+
+1. Open **Raspberry Pi Imager**, choose your board, then **Operating System > Use custom** and pick the `.img.xz` file. Choose the SD card and write it.
+2. Imager offers OS customisation. You can skip it; the image has working defaults. If you do use it, leave Wi-Fi empty so the board starts its own setup hotspot (or fill it in to skip the hotspot).
+3. Put the card in the Pi and power it up. The first boot takes a minute or two longer while the card is expanded. Then the board shows the boot logo and its **ScoreTime-NNNN** setup hotspot with the password on the LEDs. Join it from your phone, pick your home Wi-Fi, then add the board in the app at score.hardynetworks.net with the 6-character code it shows.
+
+Image defaults: hostname `scoretime`, user `scoretime` with password `scoretime` (you must pick a new one at the first login), SSH on, Wi-Fi country US. Build your own with `sudo image/build-image.sh pi4|zero2 raspios-lite-arm64.img out.img` (the workflow does exactly this; set `WIFI_COUNTRY` for another country). Pushing a tag like `v1.0` builds both images and attaches them to a release.
+
+### Software updates
+
+Boards update themselves from this repository's `main` branch. In the app, **Settings > Software updates** has:
+
+- **Automatic updates** (on by default): the board checks GitHub once a night between 2 and 5 AM, never during a live game. A board that's been off at night checks after two days whenever no game is live.
+- **Check for updates now**: the board checks within a few seconds and installs anything new.
+- The installed version (a link to the commit) and how the last check went.
+
+An update downloads the new version, re-runs the installer (keeping `/etc/scoretime/config.json` and the compiled LED driver), and restarts the display, or reboots if boot settings changed. If the install fails, the board goes back to the version it had. On the board itself: `sudo scoretime-update` (or `--check`, `--force`); the log is `/var/log/scoretime-update.log`. To follow another fork or branch, edit `/etc/scoretime/update.conf`. Boards installed before updates were added need the installer run once more to get the updater.
+
+### By hand
+
 Flash **Raspberry Pi OS Lite (64-bit)**, enable SSH in Raspberry Pi Imager, then:
 
 ```bash
@@ -135,4 +164,3 @@ Run it again to update, or add `--reconfigure` (`... | sudo bash -s -- --reconfi
 
 - **Password reset needs email.** Accounts use email and password (scrypt-hashed, HttpOnly session cookie, login throttling), but there's no "forgot password" flow yet, because it needs an email provider (Postmark, Resend, SES or similar).
 - No team logos on the LEDs (colors and abbreviations only).
-- No over-the-air updates for the Pi yet. `git pull` and re-running the installer works for now.

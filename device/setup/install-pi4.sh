@@ -22,7 +22,7 @@ BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 
 echo "==> Packages"
 apt-get update
-apt-get install -y git python3-venv python3-dev cython3 cmake build-essential network-manager rsync dnsmasq-base
+apt-get install -y git python3-venv python3-dev cython3 cmake build-essential network-manager rsync dnsmasq-base curl
 
 echo "==> App -> /opt/scoretime"
 mkdir -p /opt/scoretime
@@ -31,8 +31,13 @@ python3 -m venv /opt/scoretime/venv
 /opt/scoretime/venv/bin/pip install --upgrade pip
 /opt/scoretime/venv/bin/pip install -r /opt/scoretime/device/requirements.txt
 
-echo "==> LED matrix driver"
-bash "$REPO_DIR/device/setup/build-led-driver.sh"
+# A software update (SCORETIME_UPDATE=1) keeps the LED driver that's already built.
+if [ -n "${SCORETIME_UPDATE:-}" ] && /opt/scoretime/venv/bin/python -c 'import rgbmatrix' 2>/dev/null; then
+  echo "==> LED matrix driver already installed (software update)"
+else
+  echo "==> LED matrix driver"
+  bash "$REPO_DIR/device/setup/build-led-driver.sh"
+fi
 
 echo "==> Config"
 mkdir -p /etc/scoretime /var/lib/scoretime
@@ -58,7 +63,8 @@ grep -q 'isolcpus=3' "$BOOT/cmdline.txt" || sed -i 's/$/ isolcpus=3/' "$BOOT/cmd
 echo "==> Keep logs across reboots (capped at 50 MB)"
 mkdir -p /var/log/journal /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/scoretime.conf
-systemctl restart systemd-journald
+# (skipped when building an SD card image in a chroot, where nothing is running)
+[ -d /run/systemd/system ] && systemctl restart systemd-journald || true
 
 echo "==> Wi-Fi setup hotspot + captive portal"
 # NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
@@ -71,6 +77,8 @@ systemctl daemon-reload
 systemctl enable NetworkManager.service scoretime-setup.service
 # Older images used dhcpcd/wpa_supplicant directly; NetworkManager must own Wi-Fi.
 systemctl disable --now dhcpcd.service 2>/dev/null || true
+
+source "$REPO_DIR/device/setup/install-updates.sh"
 
 echo
 echo "Done. Reboot now: sudo reboot"

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Score Time - updates this board to the newest software on GitHub.
+#
+#   sudo scoretime-update            check, and install if there's something new
+#   sudo scoretime-update --check    only check
+#   sudo scoretime-update --force    reinstall the newest version even if it's current
+#
+# Normally started by the display service (scoretime-update.service): every night
+# when automatic updates are on, or right away from "Check for updates now" in
+# the app. Source: /etc/scoretime/update.conf (REPO=owner/name, BRANCH=main).
+# The update re-runs the normal installer from the new version, keeps the
+# config and the compiled LED driver, and puts the old version back if it fails.
+set -uo pipefail
+
+[ "$(id -u)" -eq 0 ] || { echo "Run with sudo"; exit 1; }
+REPO=hardynetworks/score-time
+BRANCH=main
+[ -f /etc/scoretime/update.conf ] && . /etc/scoretime/update.conf
+APP=/opt/scoretime
+PREV=/opt/scoretime.prev
+STATUS=/var/lib/scoretime/update-status.json
+LOG=/var/log/scoretime-update.log
+MODE="${1:-}"
+
+mkdir -p "$(dirname "$STATUS")"
+installed="$(head -n1 "$APP/VERSION" 2>/dev/null | awk '{print $1}')"
+latest=""
+
+status() {   # status <state> [error]
+  python3 - "$STATUS" "$1" "$latest" "${2:-}" <<'PY'
+import json, sys, time
+path, state, latest, err = sys.argv[1:5]
+try:
+    old = json.load(open(path))
+except Exception:
+    old = {}
+old.update(state=state, latest=latest or old.get("latest", ""), error=err)
+if state not in ("checking", "updating"):
+    old["checked"] = time.time()
+tmp = path + ".tmp"
+json.dump(old, open(tmp, "w"))
+import os; os.replace(tmp, path)
+PY
+}
+
+status checking
+latest="$(curl -fsS --max-time 30 -H 'Accept: application/vnd.github.sha' \
+  "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null | tr -cd '0-9a-f')"
+if [ ${#latest} -ne 40 ]; then
+  latest=""
+  status failed "Couldn't reach GitHub to check for updates."
+  echo "Couldn't reach GitHub"; exit 1
+fi
+
+if [ "$latest" = "$installed" ] && [ "$MODE" != "--force" ]; then
+  status up_to_date; echo "Up to date (${installed:0:7})"; exit 0
+fi
+if [ "$MODE" = "--check" ]; then
+  status update_available; echo "Update available: ${installed:0:7} -> ${latest:0:7}"; exit 0
+fi
+
+echo "==> Updating ${installed:0:7} -> ${latest:0:7}" | tee -a "$LOG"
+status updating
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+if ! curl -fsSL --max-time 300 "https://codeload.github.com/$REPO/tar.gz/$latest" | tar -xz -C "$TMP" --strip-components=1; then
+  status failed "Couldn't download the update."; exit 1
+fi
+
+# Keep the running version so a failed install can be undone.
+rsync -a --delete --exclude venv "$APP"/ "$PREV"/
+BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
+boot_before="$(cat "$BOOT/config.txt" "$BOOT/cmdline.txt" 2>/dev/null | md5sum)"
+
+if SCORETIME_UPDATE=1 SCORETIME_VERSION="$latest" bash "$TMP/device/setup/install.sh" >>"$LOG" 2>&1; then
+  status updated
+  echo "==> Updated to ${latest:0:7}" | tee -a "$LOG"
+  boot_after="$(cat "$BOOT/config.txt" "$BOOT/cmdline.txt" 2>/dev/null | md5sum)"
+  if [ "$boot_before" != "$boot_after" ]; then
+    echo "==> Boot settings changed, rebooting" | tee -a "$LOG"
+    systemctl reboot
+  else
+    systemctl restart scoretime.service scoretime-setup.service
+  fi
+else
+  echo "!! Install failed, putting ${installed:0:7} back (log: $LOG)" | tee -a "$LOG"
+  rsync -a --delete --exclude venv "$PREV"/ "$APP"/
+  systemctl restart scoretime.service scoretime-setup.service
+  status failed "The update didn't install, so the board kept its old version."
+  exit 1
+fi

@@ -1,0 +1,10 @@
+[Unit]
+Description=Score Time software update from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/scoretime-update
+TimeoutStartSec=45min
+Nice=10
