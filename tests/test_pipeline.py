@@ -934,3 +934,50 @@ def test_flicker_settings(tmp_path):
     assert r["display"] == {"mode": "custom", "pwm_bits": 9, "limit_refresh_rate_hz": 100}
     s = c.get("/api/device/feed", headers=h).json()["settings"]
     assert s["display"]["pwm_bits"] == 9
+
+
+def test_screen_rotate(tmp_path):
+    """settings.rotate = 180 flips the picture for boards mounted upside down; the
+    last value is kept on disk so the boot logo is the right way up too."""
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import app as server
+    from scoretime import app as dev_app
+    img = Image.new("RGB", (192, 32))
+    img.putpixel((0, 0), (255, 0, 0))
+    flipped = dev_app.apply_rotation(img, 180)
+    assert flipped.size == (192, 32) and flipped.getpixel((191, 31)) == (255, 0, 0)
+    assert dev_app.apply_rotation(img, 0).getpixel((0, 0)) == (255, 0, 0)
+    assert dev_app.apply_rotation(img, "junk").getpixel((0, 0)) == (255, 0, 0)
+    path = tmp_path / "rotate"
+    assert dev_app._read_rotation(path) == 0
+    dev_app._save_rotation(path, 180)
+    st = dev_app.State()
+    assert dev_app.board_rotation(st, dev_app._read_rotation(path)) == 180   # before settings arrive
+    st.set_games([], settings={"rotate": 0})
+    assert dev_app.board_rotation(st, 180) == 0
+    st.set_games([], settings={"rotate": 180})
+    assert dev_app.board_rotation(st, 0) == 180
+    # whole frame loop: the panel gets the flipped picture
+    shown = []
+    class Rec:
+        width, height = 192, 32
+        def set_brightness(self, b): pass
+        def show(self, im): shown.append(im)
+    cfg = dev_app.load_config(None)
+    cfg.update(source="demo", splash=False, rotate=180, state_file=str(tmp_path / "state.json"))
+    rendered = []
+    dev_app.run(cfg, Rec(), frames=2, on_frame=rendered.append)
+    assert shown[-1].tobytes() == rendered[-1].transpose(Image.Transpose.ROTATE_180).tobytes()
+    assert dev_app._read_rotation(tmp_path / "rotate") == 180
+    # server validation
+    c = TestClient(server.app)
+    d = c.post("/api/device/register", json={"hardware_id": "pi-rotate"}).json()
+    h = {"X-Device-Id": d["device_id"], "X-Device-Secret": d["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "rotate@example.com", "password": "goteam1234"})
+    dv = c.post("/api/me/devices/claim", json={"code": code}).json()
+    url = f"/api/me/devices/{dv['id']}/settings"
+    assert c.put(url, json={"rotate": 90}).status_code == 422
+    assert c.put(url, json={"rotate": 180}).json()["settings"]["rotate"] == 180
+    assert c.get("/api/device/feed", headers=h).json()["settings"]["rotate"] == 180

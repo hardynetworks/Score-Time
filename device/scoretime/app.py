@@ -398,6 +398,47 @@ def apply_color_order(img: Image.Image, order: str | None) -> Image.Image:
     return Image.merge("RGB", [ch[c] for c in order])
 
 
+ROTATIONS = {0, 180}
+
+
+def apply_rotation(img: Image.Image, rotate) -> Image.Image:
+    """Turn the picture for boards mounted upside down (settings.rotate = 180)."""
+    try:
+        rotate = int(rotate or 0) % 360
+    except (TypeError, ValueError):
+        return img
+    return img.transpose(Image.Transpose.ROTATE_180) if rotate == 180 else img
+
+
+def board_rotation(state: State, saved: int, default=0) -> int:
+    """The app's rotation once settings have arrived (config.json "rotate" when the
+    app hasn't set one); until then the last one we saw, so the boot logo and
+    setup screens are already the right way up."""
+    if "rotate" in state.settings or state._settings_seen:
+        try:
+            r = int(state.settings.get("rotate", default) or 0) % 360
+        except (TypeError, ValueError):
+            r = 0
+        return r if r in ROTATIONS else 0
+    return saved
+
+
+def _read_rotation(path: Path) -> int:
+    try:
+        v = int(path.read_text().strip()) % 360
+        return v if v in ROTATIONS else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def _save_rotation(path: Path, rotate: int) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(rotate))
+    except OSError as e:
+        log.warning("couldn't save rotation: %s", e)
+
+
 def board_color_order(state: State, saved: str | None) -> str | None:
     """The app's color order once settings have arrived; until then the last one
     we saw, so the boot logo already shows in the right colors."""
@@ -568,6 +609,12 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
     next_frame = build_frame_source(state, cfg, backend.width, clock)
     order_path = Path(cfg["state_file"]).parent / "color_order"
     saved_order = _read_color_order(order_path)
+    rotate_path = Path(cfg["state_file"]).parent / "rotate"
+    saved_rotate = _read_rotation(rotate_path)
+    default_rotate = cfg.get("rotate", 0)
+    def to_panel(img):
+        return apply_rotation(apply_color_order(img, board_color_order(state, saved_order)),
+                              board_rotation(state, saved_rotate, default_rotate))
     def tz_now():
         name = state.settings.get("timezone") or cfg.get("timezone")
         try:
@@ -592,7 +639,7 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
                         continue
                     tuning.mark_test(tuning_path)
                     img = render.message_screen("APPLYING DISPLAY SETTINGS", "BACK IN A FEW SECONDS")
-                    backend.show(apply_color_order(img, board_color_order(state, saved_order)))
+                    backend.show(to_panel(img))
                     time.sleep(1.5)
                     return "restart"
             img = next_frame()
@@ -600,7 +647,11 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
             if order != saved_order:
                 _save_color_order(order_path, order)
                 saved_order = order
-            backend.show(apply_color_order(img, order))
+            rot = board_rotation(state, saved_rotate, default_rotate)
+            if rot != saved_rotate:
+                _save_rotation(rotate_path, rot)
+                saved_rotate = rot
+            backend.show(to_panel(img))
             if on_frame:
                 on_frame(img)
             n += 1
