@@ -126,6 +126,7 @@ The Zero 2 W works but has a quarter of the RAM and a slower CPU, so its install
 - The service (`scoretime-zero2.service`, installed as `scoretime.service`) caps Python's memory arenas and protects the display from the out-of-memory killer.
 - Frees memory and CPU: GPU memory set to 16 MB (no monitor is used), Bluetooth and the keyboard-hotkey daemon turned off.
 - Flicker: the refresh rate is held steady at 120 Hz (`limit_refresh_rate_hz`), CPU core 3 is kept free of interrupts and timer ticks, Wi-Fi power saving is off and the apt/man-db background timers are disabled. If you still see a short flicker, try `limit_refresh_rate_hz` 100 or 90; set 0 to turn the limit off.
+- **Screen flicker fix in the app** (Settings): pick Standard (config file as is), Steady (120 Hz lock, 10-bit color), Extra steady (90 Hz, 8-bit), Camera friendly (fastest refresh for phone cameras) or Custom sliders. No SSH or JSON editing needed. The board saves the choice to `/var/lib/scoretime/display_tuning.json` (on top of the config's `hardware` section), restarts the LED driver for a few seconds and shows a 20 second test pattern. **Show test pattern** shows it again without changing anything. To undo by hand, delete that file and restart the service.
 
 ### Hardware notes
 

@@ -32,6 +32,8 @@ class MatrixBackend:
         o.pwm_bits = hw.get("pwm_bits", 11)
         o.pwm_lsb_nanoseconds = hw.get("pwm_lsb_nanoseconds", 130)
         o.limit_refresh_rate_hz = hw.get("limit_refresh_rate_hz", 0)
+        if hw.get("pwm_dither_bits") is not None and hasattr(o, "pwm_dither_bits"):
+            o.pwm_dither_bits = hw["pwm_dither_bits"]
         if hw.get("panel_type"):                               # e.g. "FM6126A" for some P2.5 panels
             o.panel_type = hw["panel_type"]
         if hw.get("row_address_type") is not None:

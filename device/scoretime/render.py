@@ -569,6 +569,25 @@ def color_test_screen(width: int = 192) -> Image.Image:
     return img
 
 
+def flicker_test_screen(t: float, label: str = "", width: int = 192) -> Image.Image:
+    """Dim shades flicker first, so: fading bars of gray, red, green and blue, plus a
+    block sliding across, which shows uneven motion or tearing."""
+    img = Image.new("RGB", (width, 32), BLACK)
+    head = "DISPLAY TEST" + (f" - {label}" if label else "")
+    draw_text(img, 2, 1, head, WHITE)
+    rows = [(1, 1, 1), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    for r, (cr, cg, cb) in enumerate(rows):
+        y = 9 + r * 4
+        for x in range(width):
+            v = int(4 + (x / (width - 1)) ** 2 * 251)       # more steps at the dim end
+            _fill(img, x, y, 1, 3, (v * cr, v * cg, v * cb))
+    span = width - 8
+    x = int((t * 48) % (2 * span))
+    x = x if x < span else 2 * span - x
+    _fill(img, x, 26, 8, 6, WHITE)
+    return img
+
+
 def text_strip(line1: str, line2: str = "", color=UPCOMING) -> Image.Image:
     """Wide two-line strip for scrolling long messages (Wi-Fi setup etc.)."""
     w = max(text_width(line1), text_width(line2)) + 4
