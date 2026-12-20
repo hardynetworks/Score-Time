@@ -109,11 +109,11 @@ def test_login_and_qr_link():
                       json={"claim_hash": hashlib.sha256(b"NEWTOKEN1234").hexdigest()}).status_code == 200
 
 
-def test_pair_screen_qr_fits_32_rows():
-    m = render.qr_matrix("https://score.hardynetworks.net/L/K7QAP4XM9TRW".upper())
-    assert m is not None and len(m) + 2 <= 32
+def test_pair_screen_shows_code_and_site():
     img = render.pair_screen("https://score.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
     assert img.size == (192, 32)
+    # header row (site) and the big code below it both have lit pixels
+    assert img.crop((0, 0, 192, 8)).getbbox() and img.crop((0, 11, 192, 32)).getbbox()
 
 
 def test_setup_portal_pages():

@@ -604,26 +604,11 @@ def qr_matrix(data: str) -> list[list[bool]] | None:
 
 
 def pair_screen(link_url: str, code: str, width: int = 192) -> Image.Image:
-    """QR (opens the app and links this board) plus the typed fallback code."""
-    # Upper-case URL lets the QR use alphanumeric mode -> small enough for 32 rows.
-    m = qr_matrix(link_url.upper()) if link_url else None
-    if not m:
-        return message_screen("ENTER THIS CODE IN THE APP", big=code, width=width)
-    img = Image.new("RGB", (width, 32), BLACK)
-    n = len(m) + 2                        # 1-module light quiet zone each side
-    y0 = (32 - n) // 2
-    _fill(img, 2, y0, n, n, (200, 200, 200))   # light background, dark modules (normal QR polarity)
-    for r, row in enumerate(m):
-        for c, dark in enumerate(row):
-            if dark:
-                img.putpixel((3 + c, y0 + 1 + r), BLACK)
-    x = 2 + n + 6
-    draw_text(img, x, 2, "SCAN TO SET UP", UPCOMING)
-    draw_text(img, x, 13, "OR ENTER CODE", DIM)
-    draw_text(img, x + text_width("OR ENTER CODE") + 5, 13, code, WHITE)
-    host = urllib.parse.urlparse(link_url).netloc.upper()
-    draw_text(img, x, 24, host[: max(0, (width - x) // 6)], DIM)
-    return img
+    """Pairing code, big, with the website to enter it at (no QR: phones
+    couldn't scan one this small reliably)."""
+    host = urllib.parse.urlparse(link_url).netloc.upper() if link_url else ""
+    header = f"ADD AT {host}" if host and text_width(f"ADD AT {host}") <= width else (host or "ENTER THIS CODE IN THE APP")
+    return message_screen(header, big=code, width=width)
 
 
 def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.Image:
