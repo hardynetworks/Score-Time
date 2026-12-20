@@ -35,8 +35,29 @@ def _score(v: Any) -> int | None:
         return None
 
 
-def detect(prev: dict[str, tuple], games: list[dict[str, Any]]) -> tuple[list[dict], dict[str, tuple]]:
+SCOPES = ("all", "games", "mine")
+DEFAULT_SCOPE = "games"
+
+
+def alert_sides(g: dict[str, Any], scope: str) -> set[str]:
+    """Team ids whose scores flash.
+    all   = both teams of every game on the board
+    games = both teams of games with a team you follow (or a pinned game)
+    mine  = only the teams you follow (and both teams of pinned games)"""
+    mine = set(g.get("alert_teams") or [])
+    both = {g["away"]["id"], g["home"]["id"]}
+    if scope == "mine":
+        return mine
+    if scope == "games":
+        return both if mine else set()
+    return both
+
+
+def detect(prev: dict[str, tuple], games: list[dict[str, Any]],
+           scope: str = DEFAULT_SCOPE) -> tuple[list[dict], dict[str, tuple]]:
     """Compare with the previous poll. Returns (alerts, new snapshot)."""
+    if scope not in SCOPES:
+        scope = DEFAULT_SCOPE
     alerts, snap = [], {}
     for g in games:
         a, h = _score(g["away"].get("score")), _score(g["home"].get("score"))
@@ -44,15 +65,18 @@ def detect(prev: dict[str, tuple], games: list[dict[str, Any]]) -> tuple[list[di
         before = prev.get(g["id"])
         if before is None or g["state"] == "pre":
             continue
+        flash = alert_sides(g, scope)
         for side, now, was in (("away", a, before[0]), ("home", h, before[1])):
             team = g[side]
-            if now is None or was is None or team["id"] not in g.get("alert_teams", []):
+            if now is None or was is None or team["id"] not in flash:
                 continue
-            focus = "focus_team" in g
+            # game mode: your team flashes every score (baskets too); the other team only the big ones
+            focus = "focus_team" in g and team["id"] == g.get("focus_team")
             label = (focus_label if focus else label_for)(g["sport"], now - was)
             if label:
+                held = "focus_team" in g
                 quick = focus and g["sport"] == "basketball"
                 alerts.append({"game": g, "side": side, "team": team, "label": label,
                                # game mode skips the "hold the card" part: the game is already on screen
-                               "seconds": QUICK_SECONDS if quick else (6.0 if focus else ALERT_SECONDS)})
+                               "seconds": QUICK_SECONDS if quick else (6.0 if held else ALERT_SECONDS)})
     return alerts, snap

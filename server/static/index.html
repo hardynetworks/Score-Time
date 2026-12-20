@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -759,6 +759,7 @@ const timeAgo = t => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) 
 const boardPps = s => s.scroll_pps || (s.speed || 1) * 40;
 const speedStep = pps => SPEED_STEPS.reduce((best, v, i) => Math.abs(v - pps) < Math.abs(SPEED_STEPS[best] - pps) ? i : best, 0);
 const speedLabel = pps => (pps <= 10 ? "Very slow" : pps <= 22 ? "Slow" : pps <= 40 ? "Medium" : pps <= 80 ? "Fast" : "Very fast") + ` (${pps} px/s)`;
+const ALERT_SCOPES = [["games", "Games with my teams (both teams)"], ["all", "Every game on the board"], ["mine", "Only my teams"]];
 const COLOR_ORDERS = [["RGB", "RGB (standard)"], ["RBG", "RBG (green and blue swapped)"], ["GRB", "GRB (red and green swapped)"],
   ["BGR", "BGR (red and blue swapped)"], ["GBR", "GBR"], ["BRG", "BRG"]];
 
@@ -788,8 +789,10 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
         <span class="switch"><input type="checkbox" id="rot" ${+s.rotate === 180 ? "checked" : ""}><span></span></span></label>
       <label class="field">Time zone<input type="text" id="tz" value="${esc(s.timezone || "")}" placeholder="America/Chicago"></label>
     </div>
-    <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when your teams or pinned games score.</div></span>
+    <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when a team scores.</div></span>
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
+    <label class="field card">Alert for<select id="ascope">${ALERT_SCOPES.map(([v, l]) => `<option value="${v}" ${(s.alert_scope || "games") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <span class="muted">Which touchdowns, goals and runs play the animation.</span></label>
     <label class="row card" style="justify-content:space-between"><span>Team logos<div class="muted">Show each team's logo next to its name on the board.</div></span>
       <span class="switch"><input type="checkbox" id="logos" ${s.logos !== false ? "checked" : ""}><span></span></span></label>
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
@@ -894,6 +897,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     timers.push(t);
   };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  document.getElementById("ascope").onchange = async e => { await put({ alert_scope: e.target.value }); toast("Saved"); };
   el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });
   const tk = () => ({ items: [...(dev.settings.ticker?.items || [])], when: dev.settings.ticker?.when || "idle" });
   const saveTk = async t => { await put({ ticker: t }); preview.tickerAlways = t.when === "always"; drawTk(); refreshPreview(); };

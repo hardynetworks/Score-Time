@@ -109,7 +109,7 @@
         const s = feed.settings || {};
         preview.speed = s.speed || 1; preview.pps = s.scroll_pps || 0; preview.logos = s.logos !== false; preview.show = gmShow(s); preview.bright = Math.max(.35, (s.brightness || 70) / 100);
         const games = feed.games || [];
-        const [found, next] = detectAlerts(snap, games); snap = next; lastGames = games;
+        const [found, next] = detectAlerts(snap, games, s.alert_scope); snap = next; lastGames = games;
         if (s.alerts !== false) preview.alerts.push(...found.slice(0, 3));
         const night = nightMode(s);
         preview.blank = night === "blank";
