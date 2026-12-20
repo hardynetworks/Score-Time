@@ -262,7 +262,52 @@ def test_game_mode_focus():
     # by default the other team's touchdown flashes too (6 s, game mode keeps the game on screen)
     found, _ = alerts.detect(prev, [bumped])
     assert sorted(a["team"]["id"] for a in found) == sorted([g["home"]["id"], g["away"]["id"]])
-    assert all(a["seconds"] == 6.0 and a["label"] == "TOUCHDOWN" for a in found)
+    # football plays the touchdown animation; game mode skips the card hold afterwards
+    assert all(a["anim"] == "touchdown" and a["seconds"] == 5.5 for a in found)
+
+
+def test_football_animations():
+    from scoretime import alerts, anims
+    tz = datetime.now().astimezone().tzinfo
+    g = dict(_games("nfl")[0], state="in")
+    home = g["home"]["id"]
+    focus = {**g, "alert_teams": [home], "focus_team": home}
+
+    def at(score_h=None, poss=home, down="2nd & 4", spot="KC 40", game=focus):
+        x = {**game, "situation": {"possession": poss, "down": down, "spot": spot}}
+        if score_h is not None:
+            x["home"] = {**x["home"], "score": str(score_h)}
+        return x
+    base = int(g["home"]["score"] or 0)
+    _, snap = alerts.detect({}, [at(base)])
+    # first down for your team in game mode
+    found, snap2 = alerts.detect(snap, [at(base, down="1st & 10", spot="KC 46")])
+    assert [(a["label"], a["anim"]) for a in found] == [("1ST DOWN", "first_down")]
+    # big play: 1st & 10 again from a new spot counts; the same spot doesn't
+    assert alerts.detect(snap2, [at(base, down="1st & 10", spot="BUF 30")])[0][0]["anim"] == "first_down"
+    assert alerts.detect(snap2, [at(base, down="1st & 10", spot="KC 46")])[0] == []
+    # new drive (other team had it) or a score: no first down
+    other = g["away"]["id"]
+    _, s3 = alerts.detect({}, [at(base, poss=other)])
+    assert alerts.detect(s3, [at(base, down="1st & 10")])[0] == []
+    found, _ = alerts.detect(snap, [at(base + 7, down="1st & 10")])
+    assert [a["anim"] for a in found] == ["touchdown"]
+    # not in the normal scroll (too many of them)
+    plain = {**g, "alert_teams": [home]}
+    _, s4 = alerts.detect({}, [at(base, game=plain)])
+    assert alerts.detect(s4, [at(base, down="1st & 10", game=plain)])[0] == []
+    # field goal in the scroll: animation + game card hold
+    found, _ = alerts.detect(s4, [at(base + 3, game=plain)])
+    assert found[0]["anim"] == "field_goal" and found[0]["seconds"] == anims.FIELD_GOAL_SECONDS + alerts.HOLD_SECONDS
+    # every frame draws at board size, including after the animation (game card)
+    for name, (_, length) in anims.ANIMATIONS.items():
+        al = {"game": g, "side": "home", "team": g["home"], "label": name, "anim": name}
+        frames = [render.alert_frame(al, t / 10, tz) for t in range(int(length * 10) + 20)]
+        assert all(f.size == (192, 32) for f in frames)
+        assert all(f.getbbox() for f in frames)
+    # dark team colors are brightened, and the second color differs from the first
+    main, alt = anims.team_colors({"color": "000000", "alt_color": "000000"})
+    assert max(main) >= 120 and main != alt
 
 
 def test_game_mode_api():

@@ -32,6 +32,7 @@ import espn       # from shared/
 import logos as logos_mod  # from shared/
 from PIL import Image
 
+from . import anims
 from . import alerts as alerts_mod
 from . import render
 from . import splash
@@ -576,7 +577,10 @@ def inject_test_alert(state: State) -> None:
         g = next((g for g in state.games if g["state"] != "pre"), state.games[0] if state.games else None)
         if g:
             label = {"football": "TOUCHDOWN", "baseball": "RUN SCORES"}.get(g["sport"], "GOAL")
-            state.alert_queue.append({"game": g, "side": "home", "team": g["home"], "label": label})
+            alert = {"game": g, "side": "home", "team": g["home"], "label": label}
+            if label == "TOUCHDOWN":
+                alert.update(anim="touchdown", seconds=anims.TOUCHDOWN_SECONDS + alerts_mod.HOLD_SECONDS)
+            state.alert_queue.append(alert)
 
 
 def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False,
