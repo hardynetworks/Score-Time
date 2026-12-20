@@ -13,6 +13,7 @@
     "brightness": 70,
     "pwm_bits": 10,
     "pwm_lsb_nanoseconds": 130,
+    "limit_refresh_rate_hz": 120,
     "panel_type": "",
     "rgb_sequence": "RGB"
   }

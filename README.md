@@ -92,6 +92,7 @@ The Zero 2 W works but has a quarter of the RAM and a slower CPU, so its install
 - Config defaults: `gpio_slowdown: 2` (the Zero's GPIO is slower than the Pi 4's) and `pwm_bits: 10` (a little less color depth in exchange for a higher refresh rate on three chained panels). If you see flicker or garbage, try `gpio_slowdown` 1 or 3.
 - The service (`scoretime-zero2.service`, installed as `scoretime.service`) caps Python's memory arenas and protects the display from the out-of-memory killer.
 - Frees memory and CPU: GPU memory set to 16 MB (no monitor is used), Bluetooth and the keyboard-hotkey daemon turned off.
+- Flicker: the refresh rate is held steady at 120 Hz (`limit_refresh_rate_hz`), CPU core 3 is kept free of interrupts and timer ticks, Wi-Fi power saving is off and the apt/man-db background timers are disabled. If you still see a short flicker, try `limit_refresh_rate_hz` 100 or 90; set 0 to turn the limit off.
 
 ### Hardware notes
 
