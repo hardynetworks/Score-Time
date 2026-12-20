@@ -673,3 +673,17 @@ def test_hotspot_settings_and_idle_retry(monkeypatch, tmp_path):
     except SystemExit:
         pass
     assert Fake.retried == 1 and f.ap is False
+
+
+def test_config_tolerates_hand_edits(tmp_path):
+    from scoretime import app as dev_app
+    p = tmp_path / "config.json"
+    p.write_text('{"hardware": {"gpio_slowdown": 2, "limit_refresh_rate_hz": 120,}, }')
+    cfg = dev_app.load_config(str(p))
+    assert cfg["hardware"]["limit_refresh_rate_hz"] == 120 and "config_error" not in cfg
+    p.write_text('{"hardware": {"gpio_slowdown": 2 "brightness": 50}}')
+    cfg = dev_app.load_config(str(p))
+    assert cfg["config_error"] == "LINE 1" and cfg["hardware"]["gpio_slowdown"] == 4
+    img = dev_app.build_frame_source(dev_app.State(), {**cfg, "state_file": str(tmp_path / "d.json"),
+                                                      "wifi_state_file": str(tmp_path / "w")}, 192)()
+    assert img.getbbox() is not None
