@@ -1,0 +1,77 @@
+# Builds ready-to-flash Score Time SD card images for the Raspberry Pi 4 and the
+# Raspberry Pi Zero 2 W, from the latest Raspberry Pi OS Lite (64-bit).
+#
+#   - Every run uploads both images as workflow artifacts (kept 30 days).
+#   - Pushing a tag like v1.0 also attaches them to a GitHub release.
+#   - Run it by hand from the Actions tab ("Pi images" > Run workflow).
+name: Pi images
+
+on:
+  workflow_dispatch:
+    inputs:
+      wifi_country:
+        description: Wi-Fi country code baked into the image
+        default: US
+  push:
+    tags: ["v*"]
+    branches: ["claude/**"]
+    paths:
+      - "device/**"
+      - "image/**"
+      - ".github/workflows/pi-images.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.board }} image
+    # Native arm64 runner: the installer and the LED driver compile run at full speed.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [pi4, zero2]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y parted e2fsprogs rsync zerofree xz-utils
+
+      - name: Download Raspberry Pi OS Lite (64-bit)
+        run: |
+          curl -fsSL -o raspios.img.xz https://downloads.raspberrypi.com/raspios_lite_arm64_latest
+          xz -d raspios.img.xz
+          ls -l raspios.img
+
+      - name: Build image
+        env:
+          WIFI_COUNTRY: ${{ github.event.inputs.wifi_country || 'US' }}
+        run: |
+          NAME="scoretime-${{ matrix.board }}-$(date -u +%Y%m%d)"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          sudo --preserve-env=WIFI_COUNTRY image/build-image.sh "${{ matrix.board }}" raspios.img "$NAME.img"
+
+      - name: Compress
+        run: |
+          xz -T0 -6 "$NAME.img"
+          sha256sum "$NAME.img.xz" > "$NAME.img.xz.sha256"
+          ls -lh "$NAME".img.xz*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.img.xz*
+          compression-level: 0
+          retention-days: 30
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "Score Time $GITHUB_REF_NAME" \
+              --notes "Ready-to-flash images. Flash with Raspberry Pi Imager (Use custom)."
+          gh release upload "$GITHUB_REF_NAME" "$NAME".img.xz* --clobber

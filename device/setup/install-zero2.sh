@@ -127,7 +127,8 @@ done
 echo "==> Keep logs across reboots (capped at 50 MB)"
 mkdir -p /var/log/journal /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/scoretime.conf
-systemctl restart systemd-journald
+# (skipped when building an SD card image in a chroot, where nothing is running)
+[ -d /run/systemd/system ] && systemctl restart systemd-journald || true
 
 echo "==> Wi-Fi setup hotspot + captive portal"
 # NetworkManager runs a dnsmasq for the hotspot; answer every DNS name with the
