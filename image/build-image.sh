@@ -12,7 +12,7 @@
 # What the image does on first boot:
 #   - expands to fill the SD card (stock Raspberry Pi OS behaviour)
 #   - starts Score Time: boot splash, then the ScoreTime-NNNN setup hotspot
-#     with its password on the LEDs, then the QR code to link the board
+#     with its password on the LEDs, then the 6-character code to add it in the app
 #   - Wi-Fi country set (WIFI_COUNTRY, default US) so the hotspot can start
 #   - software updates from GitHub (on by default; Settings > Software updates in the app)
 #   - hostname "scoretime", user "scoretime" / password "scoretime" with SSH on;
