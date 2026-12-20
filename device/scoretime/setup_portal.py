@@ -36,6 +36,8 @@ IFACE = os.environ.get("SCORETIME_WIFI_IFACE", "wlan0")
 AP_CON = "scoretime-setup"
 AP_ADDR = "10.42.0.1"
 SETUP_AFTER = int(os.environ.get("SCORETIME_SETUP_AFTER", "90"))   # seconds offline before hotspot
+RETRY_HOME_AFTER = int(os.environ.get("SCORETIME_RETRY_HOME", "300"))  # idle hotspot -> try saved Wi-Fi again
+AP_CHANNEL = 6
 
 
 # --------------------------------------------------------------------------- #
@@ -74,16 +76,27 @@ class NM:
 
     def start_ap(self, ssid: str, psk: str) -> None:
         self.run("con", "delete", AP_CON)
+        # The Pi's Wi-Fi chip (brcmfmac) can't do protected management frames or
+        # WPA3 in hotspot mode; NetworkManager's defaults can turn those on, and
+        # then phones fail with "couldn't connect". Plain WPA2-AES on a fixed
+        # 2.4 GHz channel works with iPhone and Android.
         self.run("con", "add", "type", "wifi", "ifname", IFACE, "con-name", AP_CON, "autoconnect", "no",
-                 "ssid", ssid, "mode", "ap", "802-11-wireless.band", "bg",
+                 "ssid", ssid, "mode", "ap", "802-11-wireless.band", "bg", "802-11-wireless.channel", str(AP_CHANNEL),
+                 "802-11-wireless.powersave", "2",
                  "ipv4.method", "shared", "ipv4.addresses", f"{AP_ADDR}/24", "ipv6.method", "disabled",
-                 "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk)
+                 "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn", "wifi-sec.pairwise", "ccmp",
+                 "wifi-sec.group", "ccmp", "wifi-sec.pmf", "disable", "wifi-sec.psk", psk)
         r = self.run("con", "up", AP_CON)
         if r.returncode:
             raise RuntimeError(r.stderr.strip())
 
     def stop_ap(self) -> None:
         self.run("con", "down", AP_CON)
+
+    def retry_saved(self) -> None:
+        """Bring up the strongest saved Wi-Fi that is in range (NetworkManager picks)."""
+        self.run("dev", "wifi", "rescan", "ifname", IFACE, timeout=30)
+        self.run("dev", "connect", IFACE, timeout=60)
 
     def connect(self, ssid: str, password: str) -> tuple[bool, str]:
         args = ["dev", "wifi", "connect", ssid, "ifname", IFACE]
@@ -110,6 +123,7 @@ class FakeNM(NM):
                 {"ssid": "Guest", "signal": 35, "secure": False}]
     def start_ap(self, ssid, psk): self.ap = True
     def stop_ap(self): self.ap = False
+    def retry_saved(self): pass
     def connect(self, ssid, password):
         time.sleep(2)
         ok = not password.startswith("wrong")
@@ -197,6 +211,7 @@ class Portal:
         self.error = ""
         self.httpd: ThreadingHTTPServer | None = None
         self.pending: tuple[str, str] | None = None
+        self.last_seen = 0.0             # last time a phone loaded the setup page
 
     def start(self):
         portal = self
@@ -215,6 +230,7 @@ class Portal:
                 self.wfile.write(b)
 
             def do_GET(self):
+                portal.last_seen = time.time()
                 # Any URL (Apple /hotspot-detect.html, Android /generate_204, Windows
                 # /connecttest.txt...) gets the portal, so phones pop it up automatically.
                 if self.headers.get("Host", "").split(":")[0] not in (AP_ADDR, "localhost", "127.0.0.1") \
@@ -226,6 +242,7 @@ class Portal:
                 self._send(portal_form(portal.nets, portal.error))
 
             def do_POST(self):
+                portal.last_seen = time.time()
                 n = min(int(self.headers.get("Content-Length") or 0), 4096)
                 form = urllib.parse.parse_qs(self.rfile.read(n).decode(errors="replace"))
                 ssid = (form.get("other", [""])[0].strip() or form.get("ssid", [""])[0].strip())[:32]
@@ -277,8 +294,23 @@ def run(nm: NM, port: int, host: str):
         write_state("HOTSPOT", ssid, psk, "RETRY" if last_error else "")
         portal.start()
         log.info("setup hotspot %s up, portal on :%d", ssid, port)
+        ap_since = time.time()
         while portal.pending is None:
             time.sleep(1)
+            # A saved Wi-Fi that was only briefly down (router reboot, slow start)
+            # shouldn't leave the board stuck in setup mode: while nobody is using
+            # the setup page, drop the hotspot every few minutes and let
+            # NetworkManager try the saved networks again.
+            idle = time.time() - max(ap_since, portal.last_seen)
+            if nm.has_saved_wifi() and idle > RETRY_HOME_AFTER:
+                break
+        if portal.pending is None:
+            log.info("hotspot idle, trying saved Wi-Fi again")
+            portal.stop()
+            nm.stop_ap()
+            nm.retry_saved()
+            offline_since = time.time()          # another SETUP_AFTER seconds to reconnect
+            continue
         want_ssid, pw = portal.pending
         time.sleep(3)                                 # let the "connecting" page reach the phone
         portal.stop()
