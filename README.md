@@ -39,6 +39,8 @@ Add `--test-alert` to the device command to play a score alert straight away.
 
 On power on the board plays a 5 second boot animation that ends on the Score Time logo (see `boot-splash.gif`), and keeps the logo up while the first scores load. Add `--splash` to `--gif` to include it in a preview, or set `"splash": false` in `/etc/scoretime/config.json` to skip it. The board remembers the panel color order from the app, so the logo shows in the right colors on boot.
 
+If the board is mounted upside down, turn on **Flip screen upside down** in the app's Settings tab (`settings.rotate = 180`). Everything on the panels, boot logo and setup screens included, turns around; the board remembers it across reboots. Boards that run without the cloud app can set `"rotate": 180` in `config.json`.
+
 Leave out `SCORETIME_DEMO=1` (and use `--source espn` on the device) for real live scores.
 
 ## Features
