@@ -48,10 +48,11 @@ jobs:
       - name: Build image
         env:
           WIFI_COUNTRY: ${{ github.event.inputs.wifi_country || 'US' }}
+          SCORETIME_VERSION: ${{ github.sha }}
         run: |
           NAME="scoretime-${{ matrix.board }}-$(date -u +%Y%m%d)"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
-          sudo --preserve-env=WIFI_COUNTRY image/build-image.sh "${{ matrix.board }}" raspios.img "$NAME.img"
+          sudo --preserve-env=WIFI_COUNTRY,SCORETIME_VERSION image/build-image.sh "${{ matrix.board }}" raspios.img "$NAME.img"
 
       - name: Compress
         run: |

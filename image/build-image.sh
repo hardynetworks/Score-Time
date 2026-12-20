@@ -14,6 +14,7 @@
 #   - starts Score Time: boot splash, then the ScoreTime-NNNN setup hotspot
 #     with its password on the LEDs, then the QR code to link the board
 #   - Wi-Fi country set (WIFI_COUNTRY, default US) so the hotspot can start
+#   - software updates from GitHub (on by default; Settings > Software updates in the app)
 #   - hostname "scoretime", user "scoretime" / password "scoretime" with SSH on;
 #     the password must be changed at the first login
 # Raspberry Pi Imager's "OS customisation" (user, Wi-Fi, SSH key...) still works
@@ -79,7 +80,8 @@ mkdir -p "$MNT/tmp/score-time"
 rsync -a --exclude .git --exclude venv --exclude '*.img' --exclude '*.img.xz' "$REPO_DIR"/ "$MNT/tmp/score-time/"
 
 echo "==> Running the $BOARD installer in the image"
-chroot "$MNT" /usr/bin/env SCORETIME_BOARD="$BOARD" DEBIAN_FRONTEND=noninteractive \
+VERSION_SHA="${SCORETIME_VERSION:-$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)}"
+chroot "$MNT" /usr/bin/env SCORETIME_BOARD="$BOARD" SCORETIME_VERSION="$VERSION_SHA" DEBIAN_FRONTEND=noninteractive \
   bash /tmp/score-time/device/setup/install.sh
 
 echo "==> First-boot settings"
