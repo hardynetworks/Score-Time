@@ -5,6 +5,7 @@ Parametric OpenSCAD case for three chained 64x32 P2.5 HUB75 panels, a Raspberry 
 ![front](previews/front_assembly.png)
 ![exploded](previews/exploded.png)
 ![back](previews/back.png)
+![feet](previews/feet_side.png)
 
 ## How the panels mount: inner frame + outer frame
 
@@ -24,6 +25,7 @@ Why it's done this way: you line up and bolt each panel to its frame at the benc
 | `stl/scoretime_case_middle.stl` | 1 | 160.0 x 85.4 x 81.1 | Middle section, Pi standoffs |
 | `stl/scoretime_case_right.stl` | 1 | 162.8 x 85.4 x 81.1 | Right section, power cable pass-through + zip-tie anchor, back cable slot, keyhole |
 | `stl/scoretime_case_frame.stl` | 3 | 158 x 78.8 x 10 | Inner frame, one per panel |
+| `stl/scoretime_case_foot.stl` | 2 | 18 x 117 x 8 | Optional bolt-on feet for shelf use (stick out 30 mm behind the case) |
 | `stl/scoretime_case_pin.stl` | 4 | 4 x 10 | Seam alignment pins (or 4 mm dowel) |
 | `stl/scoretime_case_zero_adapter.stl` | 0-1 | 65 x 56 x 6.5 | **Only for a Pi Zero 2 W**: plate that screws onto the Pi 4 standoffs |
 
@@ -36,6 +38,7 @@ Assembled: about 486 x 85 x 81 mm. Every part fits a 350 x 350 mm bed.
 - 12 x M3 screws, about 6 mm long, frame to panel (panel inserts are M3)
 - 12 x M3 heat-set inserts (short, about 5.7 mm) + 12 x M3 x 10 screws, case to frame
 - 8 x M4 heat-set inserts + 8 x M4 x 8 bolts, section to section (4 per seam)
+- Feet (optional): 4 x M4 heat-set inserts + 4 x M4 x 12 bolts
 - 4 x M2.5 screws for the Pi (+ 4 more with the Zero adapter)
 
 ## Assembly
@@ -45,7 +48,7 @@ Assembled: about 486 x 85 x 81 mm. Every part fits a 350 x 350 mm bed.
 3. **Pi:** Pi 4 goes straight on the middle section's standoffs. For a Pi Zero 2 W, screw the `zero_adapter` plate onto those standoffs first, then the Zero onto the plate.
 4. **Power:** run the 5V brick's cable in through the pass-through on the right end wall, zip-tie it to the anchor for strain relief, then to the HAT and the panels' power leads. Wiring between sections goes through the big windows in the seam walls.
 5. **Panels:** bolt each panel to its inner frame (M3 into the brass inserts), lay the module into its section, then from the back drive an M3 x 10 down each tube into the frame's inserts.
-6. Hang it on two screws using the keyholes, or stand it on a shelf.
+6. **Wall:** hang it on two screws using the keyholes. **Shelf:** melt M4 inserts into the 4 holes under the left and right sections and bolt on the two feet (bolt heads sit in the counterbores under each foot). The inserts don't get in the way of wall mounting, so you can switch any time.
 
 ## Measurements
 
