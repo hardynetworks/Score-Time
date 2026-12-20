@@ -1,6 +1,6 @@
-# Hosting on scores.hardynetworks.net (Docker + NetBird reverse proxy + Cloudflare DNS)
+# Hosting on score.hardynetworks.net (Docker + NetBird reverse proxy + Cloudflare DNS)
 
-The flow: phone / Pi -> `https://scores.hardynetworks.net` -> NetBird reverse proxy (TLS) -> NetBird tunnel -> this server's Score Time container.
+The flow: phone / Pi -> `https://score.hardynetworks.net` -> NetBird reverse proxy (TLS) -> NetBird tunnel -> this server's Score Time container.
 
 ## 1. Run the container
 
@@ -36,7 +36,7 @@ Then use **Target type: Peer**, select this VPS, and enter your Score Time port.
 
 Dashboard > **Networking > Reverse Proxy > Services > Add Service**
 - Mode: **HTTP**
-- Domain: `scores.hardynetworks.net` (add it under custom domains first if NetBird asks)
+- Domain: `score.hardynetworks.net` (add it under custom domains first if NetBird asks)
 - Target: **Peer** = this server, protocol **HTTP**, port **8000** (your `SCORETIME_PORT`)
 - **Authentication: leave every method off (public).** The LED boards call `/api/device/*` with no browser, so they can't do SSO, a PIN or a password. If you want SSO in front of the phone app, add path targets: `/api/device` and `/healthz` set to **bypass auth**, and everything else with SSO on. Keep "Preserve Full Path" ON for every path target, because the app expects the full `/api/...` path.
 - Optional: in Access Control, block countries you'll never use it from.
@@ -50,9 +50,9 @@ NetBird says to point a custom domain at the proxy with a **CNAME** to your prox
 ## 4. Check
 
 ```bash
-curl https://scores.hardynetworks.net/healthz        # {"ok":true,"demo":false}
+curl https://score.hardynetworks.net/healthz        # {"ok":true,"demo":false}
 ```
-Open `https://scores.hardynetworks.net` on your phone, then tap Share > Add to Home Screen so it opens like an app.
+Open `https://score.hardynetworks.net` on your phone, then tap Share > Add to Home Screen so it opens like an app.
 
 ## Backups
 

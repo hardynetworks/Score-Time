@@ -47,7 +47,7 @@ import weather    # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
 DEMO = os.environ.get("SCORETIME_DEMO") == "1"
-PUBLIC_URL = os.environ.get("SCORETIME_PUBLIC_URL", "https://scores.hardynetworks.net").rstrip("/")
+PUBLIC_URL = os.environ.get("SCORETIME_PUBLIC_URL", "https://score.hardynetworks.net").rstrip("/")
 PAIR_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"   # no 0/O, 1/I, 5/S, 8/B, 2/Z lookalikes
 
 app = FastAPI(title="Score Time API", version="0.1")

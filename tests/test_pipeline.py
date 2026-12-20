@@ -110,9 +110,9 @@ def test_login_and_qr_link():
 
 
 def test_pair_screen_qr_fits_32_rows():
-    m = render.qr_matrix("https://scores.hardynetworks.net/L/K7QAP4XM9TRW".upper())
+    m = render.qr_matrix("https://score.hardynetworks.net/L/K7QAP4XM9TRW".upper())
     assert m is not None and len(m) + 2 <= 32
-    img = render.pair_screen("https://scores.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
+    img = render.pair_screen("https://score.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
     assert img.size == (192, 32)
 
 

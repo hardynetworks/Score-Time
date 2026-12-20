@@ -19,7 +19,7 @@ set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo"; exit 1; }
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-SERVER_URL="${SERVER_URL:-https://scores.hardynetworks.net}"
+SERVER_URL="${SERVER_URL:-https://score.hardynetworks.net}"
 BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 export PIP_NO_CACHE_DIR=1 MAKEFLAGS="-j2"
 
@@ -60,7 +60,7 @@ cleanup_swap
 echo "==> Config"
 mkdir -p /etc/scoretime /var/lib/scoretime
 if [ ! -f /etc/scoretime/config.json ]; then
-  sed "s#https://scores.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.zero2.example.json > /etc/scoretime/config.json
+  sed "s#https://score.hardynetworks.net#${SERVER_URL}#" /opt/scoretime/device/config.zero2.example.json > /etc/scoretime/config.json
 else
   echo "    keeping existing /etc/scoretime/config.json (Zero 2 W defaults are in device/config.zero2.example.json)"
 fi
