@@ -53,6 +53,7 @@ jobs:
           NAME="scoretime-${{ matrix.board }}-$(date -u +%Y%m%d)"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           sudo --preserve-env=WIFI_COUNTRY,SCORETIME_VERSION image/build-image.sh "${{ matrix.board }}" raspios.img "$NAME.img"
+          sudo chown "$(id -u):$(id -g)" "$NAME.img"
 
       - name: Compress
         run: |

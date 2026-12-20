@@ -813,7 +813,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
       update_available: "Update available", failed: st.error || "The last update didn't work." };
     let txt = st.can_update === false ? "This board was set up before updates were added. Run the installer once more to turn them on."
       : !st.reported ? "The board hasn't reported its version yet. Boards set up before updates were added need the installer run once more." : "";
-    if (!txt) txt = `Version ${v ? `<a href="https://github.com/hardynetworks/score-time/commit/${esc(st.version)}" target="_blank" rel="noopener">${esc(v)}</a>` : "unknown"}`
+    if (!txt) txt = `Version ${v ? `<a href="https://github.com/hardynetworks/score-time/commit/${esc(st.version)}" target="_blank" rel="noopener" style="color:var(--text)">${esc(v)}</a>` : "unknown"}`
       + (st.update_state ? ` · ${esc(states[st.update_state] || st.update_state)}` : "") + (ago ? ` · checked ${ago}` : "");
     document.getElementById("upStatus").innerHTML = txt;
   };
