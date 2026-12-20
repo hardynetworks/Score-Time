@@ -31,8 +31,8 @@ panel_clr = 0.4;        // clearance between panel and top/bottom/end walls
 
 // Panel mounting holes (brass M3 inserts), measured from the panel's LEFT and BOTTOM edges
 // (looking at the back of the panel).
-panel_hole_x = [16.25, 16.25 + 124.65];   // measured: 16.25 from left edge, 124.65 c-c
-panel_hole_y = [10, 69.8];                // NOT MEASURED YET: guess from the photo
+panel_hole_x = [16.1, 16.1 + 124.65];     // measured: 16.1 from the side edge, 124.65 c-c
+panel_hole_y = [6, panel_h - 6];          // measured: 6 from the top edge (assumed the same from the bottom)
 panel_holes = [for (x = panel_hole_x, y = panel_hole_y) [x - panel_w / 2, y - panel_h / 2]];
 
 /* ---------- Inner frame (one per panel) ---------- */
