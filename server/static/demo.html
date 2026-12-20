@@ -136,10 +136,16 @@
       $("status").textContent = `Live data, updated ${Math.round((Date.now() - lastOk) / 1000)}s ago`;
   }, 1000);
 
+  let testN = 0;
   $("test").onclick = () => {
     const g = lastGames.find(x => x.state !== "pre") || lastGames[0];
     if (!g) { status(true, "Pick some games first, then test an alert"); return; }
-    const label = { football: "TOUCHDOWN", baseball: "RUN SCORES", basketball: "BUCKET" }[g.sport] || "GOAL";
+    if (g.sport === "football") {    // each tap plays the next football animation
+      const [anim, label] = [["touchdown", "TOUCHDOWN"], ["field_goal", "FIELD GOAL"], ["first_down", "1ST DOWN"]][testN++ % 3];
+      preview.alerts.push({ game: g, side: "home", team: g.home, label, anim, seconds: ANIM[anim] + (anim === "first_down" ? 0 : HOLD_SECONDS) });
+      return;
+    }
+    const label = { baseball: "RUN SCORES", basketball: "BUCKET" }[g.sport] || "GOAL";
     preview.alerts.push({ game: g, side: "home", team: g.home, label });
   };
   $("full").onclick = () => { try { $("led").parentElement.requestFullscreen(); } catch (e) {} };

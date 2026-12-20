@@ -12,6 +12,7 @@ from typing import Any
 
 from PIL import Image
 
+from . import anims
 from .font import HEIGHT as FH, draw_text, text_width
 
 BLACK = (0, 0, 0)
@@ -636,6 +637,15 @@ def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.
     if alert.get("kind") == "msg":
         return announce_frame(alert, t, width)
     team, game, label = alert["team"], alert["game"], alert["label"]
+    anim = anims.ANIMATIONS.get(alert.get("anim") or "")
+    if anim:                                      # football: pixel animation, then hold the game card
+        draw, length = anim
+        if t < length:
+            return draw(team, game, alert.get("side", "home"), t, width)
+        img = Image.new("RGB", (width, 32), BLACK)
+        card = game_card(game, tz)
+        img.paste(card, (max(0, (width - card.width) // 2), 0))
+        return img
     color = led_safe(hex_rgb(team["color"]), 120)
     fg = text_on(color)
     img = Image.new("RGB", (width, 32), BLACK)

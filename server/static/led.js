@@ -241,6 +241,82 @@ function buildStrip(games, logos = true, idle = null, messages = null, players =
   return b;
 }
 const SCALE = 4;
+// ---- football pixel animations (same as device/scoretime/anims.py) ----
+const ANIM = { touchdown: 5.5, field_goal: 5, first_down: 4 }, HOLD_SECONDS = 8;
+const FB = { GRASS: [0, 70, 20], EDGE: [0, 90, 28], YARD: [150, 150, 150], BALL: [150, 75, 25], LACE: [230, 230, 230], POST: [255, 210, 0], CHAINS: [255, 120, 0], SKIN: [230, 170, 120], TRAIL: [60, 30, 10] };
+function px1(b, x, y, c) { fill(b, Math.floor(x), Math.floor(y), 1, 1, c); }
+function line(b, x0, y0, x1, y1, c) { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+  for (let i = 0; i <= n; i++) px1(b, Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), c); }
+function rect(b, x0, y0, x1, y1, c) { fill(b, x0, y0, x1 - x0 + 1, y1 - y0 + 1, c); }
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function brightC(c, m = 120) { const p = Math.max(...c); if (p >= m) return c; if (!p) return [m, m, m]; return c.map(v => Math.min(255, Math.floor(v * m / p))); }
+function teamColors(tm) { const main = brightC(hexRgb(tm.color || "444444")); let alt = brightC(hexRgb(tm.alt_color || "ffffff"));
+  if (main.reduce((s, v, i) => s + Math.abs(v - alt[i]), 0) < 120) alt = main[0] + main[1] + main[2] < 500 ? C.W : [40, 40, 40]; return [main, alt]; }
+function scoreLine(g, side) { const me = g[side], o = g[side === "home" ? "away" : "home"]; return `${me.abbr} ${me.score ?? ""}  ${o.abbr} ${o.score ?? ""}`; }
+function centered(b, y, t, c, s = 1) { text(b, (b.w - tw(t, s)) / 2 | 0, y, t, c, s); }
+function fbField(b, scroll, ez, ezc) { rect(b, 0, 18, b.w - 1, 31, FB.GRASS); line(b, 0, 31, b.w - 1, 31, FB.EDGE);
+  for (let x = ((-scroll % 16) + 16) % 16; x < b.w; x += 16) line(b, x, 18, x, 31, FB.YARD);
+  if (ez != null && ez < b.w) { rect(b, Math.max(0, ez), 18, b.w - 1, 31, ezc.map(v => v * 45 / 100 | 0)); line(b, ez, 18, ez, 31, C.W); } }
+function fbBall(b, x, y, spin = 0) {
+  if (Math.abs(Math.sin(spin)) > 0.7) { rect(b, x - 1, y - 2, x + 1, y + 2, FB.BALL); rect(b, x - 2, y - 1, x + 2, y + 1, FB.BALL); px1(b, x, y, FB.LACE); return; }
+  rect(b, x - 2, y - 2, x + 2, y + 2, FB.BALL); rect(b, x - 4, y - 1, x + 4, y + 1, FB.BALL); line(b, x - 1, y - 1, x + 1, y - 1, FB.LACE); }
+function fbPlayer(b, x, y, t, jersey, helmet, carry = true, running = true) {
+  const step = running ? Math.floor(t * 12) % 2 : 0;
+  rect(b, x + 1, y, x + 4, y + 3, helmet); px1(b, x + 4, y + 2, [60, 60, 60]); rect(b, x, y + 4, x + 5, y + 9, jersey); rect(b, x, y + 10, x + 5, y + 11, C.W);
+  if (step) { line(b, x, y + 12, x - 2, y + 14, C.W); line(b, x + 5, y + 12, x + 7, y + 14, C.W); }
+  else { line(b, x + 1, y + 12, x + 2, y + 14, C.W); line(b, x + 4, y + 12, x + 3, y + 14, C.W); }
+  if (carry) { rect(b, x + 6, y + 5, x + 8, y + 8, FB.BALL); rect(b, x + 5, y + 6, x + 9, y + 7, FB.BALL); } }
+function fbSparks(b, bursts, t, seed) {
+  bursts.forEach(([t0, bx, by, col], n) => { const age = (t - t0) * 20; if (age < 0 || age > 33) return;
+    const r = rng(seed * 1000 + n), life = 1 - 0.03 * age;
+    for (let i = 0; i < 24; i++) { const a = r() * 6.283, v = 0.6 + r() * 1.6;
+      const x = bx + Math.cos(a) * v * age, y = by + Math.sin(a) * v * age + 0.025 * age * age;
+      if (x >= 0 && x < b.w && y >= 0 && y < 32) px1(b, x, y, col.map(c => c * life | 0)); } }); }
+function touchdownBuf(al, t) {
+  const b = makeBuf(192), W = 192, [main, alt] = teamColors(al.team);
+  if (t < 2.2) { fbField(b, t * 60 | 0, W + 40 - (t * 90 | 0), main); fbPlayer(b, Math.min(40 + (t * 55 | 0), W - 42), 15, t, main, alt);
+    text(b, 4, 3, "GO! GO! GO!", Math.floor(t * 6) % 2 ? FB.POST : C.W); return b; }
+  if (t < 2.7) { fbField(b, 0, W - 60, main); const px = W - 42; fbPlayer(b, px, 15, 0, main, alt, false, false);
+    const k = (t - 2.2) / 0.5; fbBall(b, px + 12, k < 0.6 ? (18 + k * 10 | 0) : 28 - ((k - 0.6) * 15 | 0), k * 9); return b; }
+  const flash = Math.floor(t * 5) % 2 === 0 && t < 3.6; if (flash) rect(b, 0, 0, W - 1, 31, main);
+  const r = rng(31), bursts = []; for (let i = 0; i < 7; i++) bursts.push([2.7 + i * 0.3, 20 + (r() * (W - 42) | 0), 4 + (r() * 16 | 0), [main, alt, C.W][r() * 3 | 0]]);
+  fbSparks(b, bursts, t, 31);
+  const sc = t >= 2.95 ? 2 : 1; centered(b, t < 3.6 ? (32 - 7 * sc) / 2 | 0 : 6, "TOUCHDOWN", flash ? textOn(main) : alt, sc);
+  if (t >= 3.6) centered(b, 24, scoreLine(al.game, al.side), C.LIVE); return b; }
+function fieldGoalBuf(al, t) {
+  const b = makeBuf(192), W = 192, [main, alt] = teamColors(al.team), px = W - 34;
+  rect(b, 0, 28, W - 1, 31, FB.GRASS); line(b, px, 14, px, 27, FB.POST); line(b, px - 14, 14, px + 14, 14, FB.POST);
+  const ups = (c = FB.POST) => { line(b, px - 14, 0, px - 14, 14, c); line(b, px + 14, 0, px + 14, 14, c); }; ups();
+  if (t < 0.5) { fbPlayer(b, 8 + (t * 20 | 0), 13, t, main, alt, false); fbBall(b, 24, 26); return b; }
+  if (t < 2.3) { const k = (t - 0.5) / 1.8, end = px + 12, at = kk => [24 + kk * (end - 24), 26 - Math.sin(kk * Math.PI * 0.85) * 24];
+    fbPlayer(b, 18, 13, 0, main, alt, false, false);
+    for (let j = 1; j < 6; j++) { const [tx, ty] = at(Math.max(0, k - j * 0.03)); if (ty >= 0 && ty < 32) px1(b, tx, ty, FB.TRAIL); }
+    const [x, y] = at(k); fbBall(b, x | 0, y | 0, k * 20); ups(); return b; }
+  const good = t < 3.6; fbSparks(b, [0, 1, 2, 3, 4].map(i => [2.3 + i * 0.25, px, 6, FB.POST]), t, 7);
+  if (Math.floor(t * 6) % 2 === 0 && t < 3.0) ups(C.W);
+  text(b, 8, 4, good ? "IT'S GOOD!" : "FIELD GOAL", good ? FB.POST : alt, 2); text(b, 8, 23, "+3  " + scoreLine(al.game, al.side), C.W); return b; }
+function firstDownBuf(al, t) {
+  const b = makeBuf(192), W = 192, [, alt] = teamColors(al.team); fbField(b, t * 30 | 0);
+  const ln = (Math.min(1, t) * (W - 72) | 0) + 20; rect(b, ln, 18, ln + 1, 31, FB.POST);
+  const cx = Math.min(ln, 20 + (t * 120 | 0));
+  for (const x of [cx - 30, cx]) { line(b, x, 8, x, 17, FB.CHAINS); rect(b, x - 1, 6, x + 1, 8, FB.CHAINS); }
+  line(b, cx - 30, 10, cx, 10, [120, 120, 120]);
+  if (t > 1) { const k = Math.min(1, (t - 1) / 0.3), rx = W - 42; rect(b, rx, 1, rx + 3, 4, FB.SKIN); line(b, rx, 1, rx + 3, 1, C.W);
+    for (let y = 5; y < 16; y += 2) line(b, rx, y, rx + 3, y, C.W); rect(b, rx + 4, 6, rx + 4 + (10 * k | 0), 7, C.W);
+    line(b, rx, 16, rx - 1, 20, [30, 30, 30]); line(b, rx + 3, 16, rx + 4, 20, [30, 30, 30]); }
+  if (t > 1.3) { const k = Math.min(1, (t - 1.3) / 0.4), w = tw("1ST DOWN", 2), x = -w + (4 + w) * k | 0;
+    text(b, x, 1, "1ST DOWN", Math.floor(t * 4) % 2 ? FB.POST : C.W, 2);
+    for (let j = 0; j < 3; j++) { const ax = x + w + 8 + j * 8 + (t * 20 | 0) % 8; if (ax < cx - 33) { line(b, ax, 4, ax + 3, 8, alt); line(b, ax + 3, 8, ax, 12, alt); } } }
+  return b; }
+const ANIM_BUF = { touchdown: touchdownBuf, field_goal: fieldGoalBuf, first_down: firstDownBuf };
+function sitOf(g) { const s = g.situation || {}; return [String(s.possession || ""), String(s.down || ""), String(s.spot || "")]; }
+function firstDown(g, was, scored) {
+  if (g.sport !== "football" || !("focus_team" in g) || scored || was.length < 5) return false;
+  const [poss, down, spot] = sitOf(g), d = down.toLowerCase(), wd = was[3].toLowerCase();
+  if (!poss || poss !== g.focus_team || poss !== was[2] || !d.startsWith("1st")) return false;
+  if (!wd.startsWith("1st")) return !!wd;
+  return d.startsWith("1st & 10") && !!spot && spot !== was[4]; }
 // ---- score alerts (same rules as device/scoretime/alerts.py) ----
 const ALERT_SECONDS = 14;
 function alertLabel(sport, d) {
@@ -260,21 +336,29 @@ function alertSides(g, scope) {
 function detectAlerts(prev, games, scope) {
   const found = [], snap = {};
   for (const g of games) {
-    const a = parseInt(g.away.score), h = parseInt(g.home.score); snap[g.id] = [a, h];
+    const a = parseInt(g.away.score), h = parseInt(g.home.score); snap[g.id] = [a, h, ...sitOf(g)];
     const was = prev[g.id]; if (!was || g.state === "pre") continue;
-    const flash = alertSides(g, scope || "games");
+    const flash = alertSides(g, scope || "games"), held = "focus_team" in g; let scored = false;
     [["away", a, was[0]], ["home", h, was[1]]].forEach(([side, now, before]) => {
+      if (!isNaN(now) && !isNaN(before) && now !== before) scored = true;
       const t = g[side]; if (isNaN(now) || isNaN(before) || !flash.includes(t.id)) return;
-      const held = "focus_team" in g, focus = held && g.focus_team === t.id, d = now - before;
+      const focus = held && g.focus_team === t.id, d = now - before;
       const label = focus && g.sport === "basketball" && d > 0 ? ({ 1: "FREE THROW", 2: "2 POINTS", 3: "3 POINTER" })[d] || `+${d}` : alertLabel(g.sport, d);
-      if (label) found.push({ game: g, side, team: t, label, seconds: held ? (focus && g.sport === "basketball" ? 1.8 : 6) : ALERT_SECONDS });
+      if (!label) return;
+      const anim = g.sport === "football" ? ({ TOUCHDOWN: "touchdown", "FIELD GOAL": "field_goal" })[label] : null;
+      if (anim) found.push({ game: g, side, team: t, label, anim, seconds: ANIM[anim] + (held ? 0 : HOLD_SECONDS) });
+      else found.push({ game: g, side, team: t, label, seconds: held ? (focus && g.sport === "basketball" ? 1.8 : 6) : ALERT_SECONDS });
     });
+    if (firstDown(g, was, scored)) { const side = g.home.id === g.focus_team ? "home" : "away";
+      found.push({ game: g, side, team: g[side], label: "1ST DOWN", anim: "first_down", seconds: ANIM.first_down }); }
   }
   return [found, snap];
 }
 function textOn(c) { return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) > 150 ? [0, 0, 0] : C.W; }
 function alertBuf(al, t) {
   if (al.kind === "msg") return announceBuf(al, t);
+  if (al.anim && ANIM_BUF[al.anim] && t < ANIM[al.anim]) return ANIM_BUF[al.anim](al, t);
+  if (al.anim) t = 99;                            // after the animation: hold the game card
   const b = makeBuf(192), col = ledSafe(hexRgb(al.team.color), 120), fg = textOn(col), label = al.label;
   if (t < 1.8) { const on = Math.floor(t / 0.3) % 2 === 0; if (on) fill(b, 0, 0, 192, 32, col);
     text(b, (192 - tw(label, 2)) / 2 | 0, 9, label, on ? fg : col, 2); return b; }
