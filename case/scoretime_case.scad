@@ -17,8 +17,9 @@
 // Choose what to render with `part` (also settable from the command line:
 //   openscad -D 'part="left"' -o left.stl scoretime_case.scad )
 
-part = "assembly"; // assembly | exploded | left | middle | right | frame | pin | zero_adapter | middle_with_board | frame_mockup | back_view
-board = "pi4";      // board shown in previews: pi4 | zero2
+part = "assembly"; // assembly | exploded | left | middle | right | frame | pin | zero_adapter | middle_with_board | foot | frame_mockup | back_view
+board = "pi4";
+show_feet = true;       // draw the feet in the assembly previews      // board shown in previews: pi4 | zero2
 
 /* ---------- Panel (measured by Cade, 2026-12-20) ---------- */
 panel_w = 159;          // measured
@@ -99,6 +100,21 @@ m25_head = 5;            // counterbore for M2.5 screw heads
 power_pass = [16, 9];   // rounded pass-through in the right end wall for the PSU cable
 cable_slot = [22, 9];   // back-wall cable slot in the right section (alternative route)
 
+/* ---------- Feet (optional, for shelf use) ---------- */
+// Two bolt-on feet, one under each end section. Each foot uses 2 M4 heat-set
+// inserts pressed into pads in the bottom wall and 2 M4 x 12 bolts. The feet
+// stick out behind the case so it can't tip backwards, and leave the wall-mount
+// keyholes free (just leave the feet off when hanging it).
+foot_w = 18;            // width along the scoreboard
+foot_h = 8;             // thickness
+foot_back = 30;         // how far the foot sticks out behind the case
+foot_front = 6;         // and in front of the panels
+foot_x = 13;            // foot centre, measured in from each outer end
+foot_hole_z = [15, 50]; // bolt positions, measured from the back of the case
+foot_pad = [12, 9, 13]; // insert pad size inside the bottom wall (x, y, z)
+foot_bolt_head = 8;     // counterbore for the M4 bolt heads
+foot_bolt_head_depth = 4;
+
 /* ---------- Vents and wall mount ---------- */
 vent_w = 2.5;
 vent_pitch = 6;
@@ -121,6 +137,7 @@ tube_top = module_z - frame_boss_h;
 function sec_w(t) = (t == "middle") ? pitch : pitch + end_extra;
 function has_left_end(t) = t == "left";
 function has_right_end(t) = t == "right";
+function foot_cx(t) = (t == "left") ? foot_x : sec_w(t) - foot_x;
 function panel_cx(t) = (t == "left") ? end_extra + pitch / 2 : pitch / 2;
 
 /* ---------- Helpers ---------- */
@@ -203,6 +220,9 @@ module section(t) {
             for (p = frame_mounts) screw_tube_solid(pcx + p[0], pcy + p[1]);
             // zip-tie anchor next to the power pass-through
             if (t == "right") translate([w - wall - 22, pcy - 6, back_t - 0.01]) cube([6, 12, 6]);
+            // M4 insert pads for the feet (end sections)
+            if (t != "middle") for (z = foot_hole_z)
+                translate([foot_cx(t) - foot_pad[0] / 2, wall - 0.01, z - foot_pad[2] / 2]) cube([foot_pad[0], foot_pad[1], foot_pad[2]]);
             // M4 insert pads on the left seam wall
             if (!has_left_end(t)) joint_pads();
             // Pi standoffs
@@ -230,6 +250,10 @@ module section(t) {
         vents_xz(xl + 22, xr - 22, H - wall, wall);
         if (t == "middle") vents_back(pcx, pcy, 62, 34);
         else               vents_back(pcx, pcy + 1, 70, 30);
+
+        // foot insert holes, from underneath
+        if (t != "middle") for (z = foot_hole_z)
+            translate([foot_cx(t), -1, z]) rotate([-90, 0, 0]) cylinder(d = m4_insert_d, h = 1 + wall + foot_pad[1] - 1.5);
 
         // wall-mount keyholes (left and right sections)
         if (t != "middle") keyhole_cut(pcx, H - 14);
@@ -302,6 +326,23 @@ module frame() {
     }
 }
 
+/* ---------- Foot ---------- */
+// Modelled lying flat as printed: X = foot width, Y = along the case depth
+// (Y = 0 at the back of the case), Z up. The case sits on the top face.
+module foot() {
+    len = foot_back + depth + foot_front;
+    difference() {
+        hull() {
+            for (yy = [-foot_back + foot_w / 2, depth + foot_front - foot_w / 2])
+                translate([0, yy, 0]) cylinder(d = foot_w, h = foot_h);
+        }
+        for (z = foot_hole_z) {
+            translate([0, z, -1]) cylinder(d = m4_clear, h = foot_h + 2);
+            translate([0, z, -1]) cylinder(d = foot_bolt_head, h = foot_bolt_head_depth + 1);
+        }
+    }
+}
+
 module pin() {
     cylinder(d = pin_d, h = pin_len - 0.6);
     translate([0, 0, pin_len - 0.6]) cylinder(d1 = pin_d, d2 = pin_d - 1.2, h = 0.6);
@@ -336,6 +377,9 @@ module assembly(explode = 0) {
         color([0.85, 0.85, 0.88]) section(types[i]);
         frame_at(types[i], explode);
         translate([panel_cx(types[i]) - panel_w / 2, H / 2 - panel_h / 2, panel_z + explode * 1.2]) panel_dummy();
+        if (show_feet && types[i] != "middle")
+            // foot() is modelled flat; map its Y (depth) onto the case Z and hang it under the bottom wall
+            color([0.25, 0.25, 0.28]) translate([foot_cx(types[i]), -explode * 0.5, 0]) multmatrix([[1,0,0,0],[0,0,1,-foot_h],[0,1,0,0]]) foot();
         if (types[i] == "middle")
             translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) {
                 if (board == "pi4") pi_dummy();
@@ -355,6 +399,7 @@ if (part == "middle")    section("middle");
 if (part == "right")     section("right");
 if (part == "pin")       pin();
 if (part == "frame")     frame();
+if (part == "foot")      foot();
 if (part == "frame_mockup") {   // panel + inner frame module, seen from behind
     rotate([0, 180, 0]) {
         color([0.95, 0.55, 0.15]) frame();
