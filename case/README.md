@@ -1,55 +1,71 @@
 # Score Time case (3D printable)
 
-Parametric OpenSCAD case for three chained 64x32 P2.5 HUB75 panels, a Raspberry Pi 4 with the RGB matrix HAT, and the wiring. Edit `scoretime_case.scad`, everything is driven by variables at the top.
+Parametric OpenSCAD case for three chained 64x32 P2.5 HUB75 panels, a Raspberry Pi 4 **or** Pi Zero 2 W with the RGB matrix HAT, and the wiring. Edit `scoretime_case.scad`; everything is driven by variables at the top.
 
 ![front](previews/front_assembly.png)
 ![exploded](previews/exploded.png)
 ![back](previews/back.png)
 
-## Parts (print 1 of each, plus 4 pins)
+## How the panels mount: inner frame + outer frame
 
-| File | Size (W x H x D, mm) | What's in it |
-|---|---|---|
-| `stl/scoretime_case_left.stl` | 163.0 x 85.6 x 57.5 | Panel 1, wall-mount keyhole |
-| `stl/scoretime_case_middle.stl` | 160.2 x 85.6 x 57.5 | Panel 2, Raspberry Pi 4 + HAT standoffs |
-| `stl/scoretime_case_right.stl` | 163.0 x 85.6 x 57.5 | Panel 3, DC jack + button on the end wall, back cable slot, keyhole |
-| `stl/scoretime_case_pin.stl` | 4 x 10 | Alignment pins (or use 4 mm dowel) |
+Each panel gets its own printed **inner frame** (orange in the previews). On the bench, bolt the frame to the back of the panel with 4 x M3 screws into the panel's brass inserts. The panel and frame then drop into the case (the **outer frame**) as one module, and 4 x M3 screws from the back of the case go up through the tubes into heat-set inserts in the frame.
 
-Assembled: about 486 x 86 x 58 mm. Every part fits a 350 x 350 mm bed with lots of room.
+| Inner frame (back side) | Panel + frame module |
+|---|---|
+| ![](previews/inner_frame.png) | ![](previews/frame_mockup.png) |
 
-**Print settings:** lay each section on its back (the flat side down, open side up). No supports needed. PETG or ASA is better than PLA if it will sit in sun or near the panels' heat. 3 walls / 20% infill is plenty.
+Why it's done this way: you line up and bolt each panel to its frame at the bench, where it's easy. The case only has to locate the frame, and you can pull a panel out without touching its screws.
 
-## How it goes together
+## Parts
 
-1. Join the sections: put a pin in the middle hole of each seam (top and bottom), then 4 x M3 x 10 bolts + nuts per seam through the joint walls. Do this before mounting panels; the bolts are reached from the open front.
-2. Wiring passes between sections through the big windows in the joint walls (HUB75 ribbons and the 5V power leads).
-3. Mount the Pi on the middle section's standoffs (M2.5 self-tapping screws or heat-set inserts), HAT on top.
-4. Fit the DC jack and the Wi-Fi reset button in the right end wall.
-5. Lay each panel in from the front. From the back, put an M3 x 8 screw down each of the 4 tubes and tighten it into the panel's brass inserts. Panels butt edge to edge, so the case seams hide behind the panel seams.
+| File | Qty | Size (W x H x D, mm) | What it is |
+|---|---|---|---|
+| `stl/scoretime_case_left.stl` | 1 | 162.8 x 85.4 x 81.1 | Left section, wall-mount keyhole |
+| `stl/scoretime_case_middle.stl` | 1 | 160.0 x 85.4 x 81.1 | Middle section, Pi standoffs |
+| `stl/scoretime_case_right.stl` | 1 | 162.8 x 85.4 x 81.1 | Right section, power cable pass-through + zip-tie anchor, back cable slot, keyhole |
+| `stl/scoretime_case_frame.stl` | 3 | 158 x 78.8 x 10 | Inner frame, one per panel |
+| `stl/scoretime_case_pin.stl` | 4 | 4 x 10 | Seam alignment pins (or 4 mm dowel) |
+| `stl/scoretime_case_zero_adapter.stl` | 0-1 | 65 x 56 x 6.5 | **Only for a Pi Zero 2 W**: plate that screws onto the Pi 4 standoffs |
+
+Assembled: about 486 x 85 x 81 mm. Every part fits a 350 x 350 mm bed.
+
+**Print settings:** case sections on their back (open side up); inner frames panel-side down (bosses up). No supports. PETG or ASA is better than PLA near warm panels. 3 walls / 20% infill.
+
+## Hardware
+
+- 12 x M3 screws, about 6 mm long, frame to panel (panel inserts are M3)
+- 12 x M3 heat-set inserts (short, about 5.7 mm) + 12 x M3 x 10 screws, case to frame
+- 8 x M4 heat-set inserts + 8 x M4 x 8 bolts, section to section (4 per seam)
+- 4 x M2.5 screws for the Pi (+ 4 more with the Zero adapter)
+
+## Assembly
+
+1. **Inserts:** melt the M4 inserts into the pads on the LEFT seam wall of the middle and right sections. Melt the M3 inserts into the 4 bosses of each inner frame.
+2. **Join the sections:** pins in the middle holes of each seam, then M4 bolts from inside the left-hand section through its clearance holes into the inserts. Do this before the panels go in.
+3. **Pi:** Pi 4 goes straight on the middle section's standoffs. For a Pi Zero 2 W, screw the `zero_adapter` plate onto those standoffs first, then the Zero onto the plate.
+4. **Power:** run the 5V brick's cable in through the pass-through on the right end wall, zip-tie it to the anchor for strain relief, then to the HAT and the panels' power leads. Wiring between sections goes through the big windows in the seam walls.
+5. **Panels:** bolt each panel to its inner frame (M3 into the brass inserts), lay the module into its section, then from the back drive an M3 x 10 down each tube into the frame's inserts.
 6. Hang it on two screws using the keyholes, or stand it on a shelf.
 
-## Assumptions (please measure and update)
+## Measurements
 
-These are best guesses from the product drawing and photo. Change the variable and re-export.
-
-| Variable | Guess | Why it matters |
+| Variable | Value | Source |
 |---|---|---|
-| `panel_w`, `panel_h`, `panel_t` | 160 x 80 x 14.5 | From the drawing. Check the real thickness including the back bosses |
-| `panel_holes` | 4 holes at +/-60, +/-30 mm from panel centre | **Most important to measure.** Positions of the M3 brass inserts on the back |
-| `cavity` | 40 mm | Space behind the panels; Pi + HAT stack is about 32 mm |
-| `dc_jack_d` | 11 mm | Panel-mount 5.5 x 2.1 jack. Measure the jack's thread |
-| `button_d` | 12 mm | 12 mm momentary push button (used for Wi-Fi reset) |
-| `pi_holes` | Pi 4 standard 58 x 49 | Matches the official Pi 4 drawing |
+| `panel_w` x `panel_h` x `panel_t` | 159 x 79.8 x 15.12 | Measured |
+| `panel_hole_x` | 16.1 from the side edge, 124.65 c-c | Measured |
+| `panel_hole_y` | 6 from the top edge (same assumed from the bottom) | Measured |
+| `panel_pitch` | 160 | 64 px x 2.5 mm, so the pixel spacing stays even across panel seams (about 1 mm gap between panels) |
+| `cavity` | 58 | Pi + HAT + cables measured at 50 mm, plus 5 mm standoffs |
+| `pi_holes`, `zero_holes` | 58 x 49, 58 x 23 | Official Pi 4 / Zero 2 W drawings |
 
-**Power:** the case assumes an **external 5V 8-10A power brick** with a barrel plug into the DC jack, so mains voltage never sits inside a printed plastic box. From the jack, run thick (18 AWG or heavier) leads to the HAT's 5V terminal and to each panel's power connector.
+**Power:** the case assumes an external 5V 8-10A brick, so mains voltage never sits inside printed plastic.
 
 ## Re-exporting
 
 ```sh
-openscad -D 'part="left"'   -o stl/scoretime_case_left.stl   scoretime_case.scad
-openscad -D 'part="middle"' -o stl/scoretime_case_middle.stl scoretime_case.scad
-openscad -D 'part="right"'  -o stl/scoretime_case_right.stl  scoretime_case.scad
-openscad -D 'part="pin"'    -o stl/scoretime_case_pin.stl    scoretime_case.scad
+for p in left middle right frame pin zero_adapter; do
+  openscad -D "part=\"$p\"" -o stl/scoretime_case_$p.stl scoretime_case.scad
+done
 ```
 
-Other `part` values for previews: `assembly`, `exploded`, `back_view`.
+Preview parts: `assembly`, `exploded`, `back_view`, `frame_mockup`, `middle_with_board` (set `board` to `pi4` or `zero2`).

@@ -6,34 +6,59 @@
 // Print every section lying on its back (Z up): no supports needed.
 //
 // The case is split into 3 sections, one per panel, so each part is about
-// 165 x 85 x 58 mm and fits a 350 x 350 mm bed easily. Panels butt directly
-// against each other, so the section seams sit exactly behind the panel seams.
+// 163 x 85 x 81 mm and fits a 350 x 350 mm bed easily. The section seams sit
+// exactly behind the panel seams.
+//
+// Panel mounting: each panel is bolted to its own printed INNER FRAME on the
+// bench (4 short M3 screws into the panel's brass inserts). The panel + frame
+// module then drops into the case (the OUTER FRAME) and is held by 4 M3 screws
+// from the back of the case into heat-set inserts in the inner frame.
 //
 // Choose what to render with `part` (also settable from the command line:
 //   openscad -D 'part="left"' -o left.stl scoretime_case.scad )
 
-part = "assembly"; // assembly | exploded | left | middle | right | pin | back_view
+part = "assembly"; // assembly | exploded | left | middle | right | frame | pin | zero_adapter | middle_with_board | frame_mockup | back_view
+board = "pi4";      // board shown in previews: pi4 | zero2
 
-/* ---------- Panel (MEASURE AND UPDATE) ---------- */
-panel_w = 160;          // panel width, from the drawing
-panel_h = 80;           // panel height, from the drawing
-panel_t = 14.5;         // panel thickness incl. back frame, from the drawing
-panel_gap = 0.2;        // extra pitch per panel so panels can butt without binding
+/* ---------- Panel (measured by Cade, 2026-12-20) ---------- */
+panel_w = 159;          // measured
+panel_h = 79.8;         // measured
+panel_t = 15.12;        // measured, incl. the bumps on the back
+// Panels sit on a 160 mm pitch (64 px x 2.5 mm) so the pixel spacing stays
+// even across the seams; that leaves a ~1 mm gap between 159 mm panels.
+panel_pitch = 160;
 panel_clr = 0.4;        // clearance between panel and top/bottom/end walls
 
-// Panel mounting holes (brass M3 inserts on the back), measured from panel centre.
-// BEST GUESS from the photo: please measure your panel.
-panel_holes = [[-60, -30], [60, -30], [-60, 30], [60, 30]];
+// Panel mounting holes (brass M3 inserts), measured from the panel's LEFT and BOTTOM edges
+// (looking at the back of the panel).
+panel_hole_x = [16.1, 16.1 + 124.65];     // measured: 16.1 from the side edge, 124.65 c-c
+panel_hole_y = [6, panel_h - 6];          // measured: 6 from the top edge (assumed the same from the bottom)
+panel_holes = [for (x = panel_hole_x, y = panel_hole_y) [x - panel_w / 2, y - panel_h / 2]];
+
+/* ---------- Inner frame (one per panel) ---------- */
+frame_t = 5;            // plate thickness behind the panel
+frame_rim = 7;          // width of the outer rim
+frame_bar = 12;         // width of the two vertical bars through the panel holes
+frame_inset = 0.5;      // frame is this much smaller than the panel on every side
+frame_cbore = 6.2;      // counterbore for the M3 screw heads into the panel
+frame_cbore_d = 2.5;    // depth of that counterbore
+// Points where the inner frame screws to the case, from panel centre.
+// They sit on the vertical bars, between the panel holes.
+frame_mounts = [for (x = panel_hole_x, y = [-18, 18]) [x - panel_w / 2, y]];
+frame_boss_d = 11;
+frame_boss_h = 5;       // bosses stick out behind the frame
+insert_d = 4.0;         // M3 heat-set insert hole (short M3 x 5.7 insert)
+insert_depth = 6;
 
 /* ---------- Shell ---------- */
 wall = 2.4;             // top / bottom / end walls
 back_t = 3;             // back wall
 joint_t = 3;            // internal wall at each section seam
-cavity = 40;            // room behind the panel for the Pi, HAT and wiring
+cavity = 58;            // back wall to inner frame: Pi + HAT + cables measured 50 mm, on 5 mm standoffs
 
-/* ---------- Panel screw tubes ---------- */
-// The panel is screwed from the back: a screwdriver goes through the tube,
-// and an M3 x 8 screw goes through the tube's end cap into the panel insert.
+/* ---------- Frame screw tubes ---------- */
+// The inner frame is screwed from the back: a screwdriver goes through the tube,
+// and an M3 x 10 screw goes through the tube's end cap into the frame's insert.
 tube_od = 10;
 tube_bore = 6.6;        // fits an M3 screw head and a screwdriver
 tube_cap = 2.5;         // end cap the screw head bears on
@@ -41,6 +66,12 @@ m3_clear = 3.4;
 
 /* ---------- Section joints ---------- */
 joint_frame = 12;       // solid band at top and bottom of each joint wall
+// Sections bolt together with M4: the LEFT wall of each seam has M4 heat-set
+// insert pads, the RIGHT wall has clearance holes for the bolt.
+m4_clear = 4.5;
+m4_insert_d = 5.6;      // hole for an M4 heat-set insert (check your insert's spec)
+m4_insert_len = 8;      // insert pad depth
+joint_pad = 14;         // pad length along Z
 pin_d = 4;              // alignment pin diameter (print `pin` or use 4 mm dowel)
 pin_len = 10;
 pin_clr = 0.25;
@@ -52,10 +83,20 @@ pi_standoff_h = 5;
 pi_standoff_od = 6;
 pi_screw_hole = 2.5;    // M2.5 self-tapping, or melt in a heat-set insert
 
-/* ---------- Power and buttons (right section end wall) ---------- */
-dc_jack_d = 11;         // panel-mount 5.5 x 2.1 mm DC jack (common hole size 11-12 mm)
-button_d = 12;          // 12 mm momentary push button (Wi-Fi reset)
-cable_slot = [22, 9];   // back-wall cable slot in the right section
+/* ---------- Pi Zero 2 W adapter (optional) ---------- */
+// The case keeps the Pi 4 standoffs. To use a Pi Zero 2 W instead, print
+// `zero_adapter`: a flat plate that screws onto the Pi 4 standoffs and
+// carries Pi Zero standoffs. Swap boards any time without reprinting the case.
+zero_w = 65; zero_h = 30;
+zero_holes = [[3.5, 3.5], [61.5, 3.5], [3.5, 26.5], [61.5, 26.5]];
+adapter_t = 2.5;
+adapter_standoff_h = 4;
+m25_clear = 2.8;
+m25_head = 5;            // counterbore for M2.5 screw heads
+
+/* ---------- Power (right section) ---------- */
+power_pass = [16, 9];   // rounded pass-through in the right end wall for the PSU cable
+cable_slot = [22, 9];   // back-wall cable slot in the right section (alternative route)
 
 /* ---------- Vents and wall mount ---------- */
 vent_w = 2.5;
@@ -67,11 +108,14 @@ keyhole_len = 10;
 $fn = 40;
 
 /* ---------- Derived ---------- */
-pitch = panel_w + panel_gap;
-depth = back_t + cavity + panel_t;
+pitch = panel_pitch;
+module_t = frame_t + panel_t;   // panel + inner frame
+depth = back_t + cavity + module_t;
 H = panel_h + 2 * panel_clr + 2 * wall;
 end_extra = wall + panel_clr;
 panel_z = depth - panel_t;      // panel back plane
+module_z = depth - module_t;    // inner frame back plane
+tube_top = module_z - frame_boss_h;
 
 function sec_w(t) = (t == "middle") ? pitch : pitch + end_extra;
 function has_left_end(t) = t == "left";
@@ -84,11 +128,11 @@ module slot2d(len, w) {
 }
 
 module screw_tube_solid(x, y) {
-    translate([x, y, 0]) cylinder(d = tube_od, h = panel_z);
+    translate([x, y, 0]) cylinder(d = tube_od, h = tube_top);
 }
 module screw_tube_hole(x, y) {
-    translate([x, y, -1]) cylinder(d = tube_bore, h = panel_z - tube_cap + 1);
-    translate([x, y, -1]) cylinder(d = m3_clear, h = panel_z + 2);
+    translate([x, y, -1]) cylinder(d = tube_bore, h = tube_top - tube_cap + 1);
+    translate([x, y, -1]) cylinder(d = m3_clear, h = tube_top + 2);
 }
 
 module keyhole_boss(x, y)  { translate([x - 9, y - 10, 0]) cube([18, 22, back_t + 4]); }
@@ -105,10 +149,17 @@ module joint_window(x0) {
     translate([x0 - 1, wall + joint_frame, back_t + 4])
         cube([joint_t + 2, H - 2 * (wall + joint_frame), cavity - 8]);
 }
-module joint_holes(x0) {
+joint_zs = [back_t + 10, tube_top - 10];
+// insert pads on the inside of a seam's left wall (x0 = 0)
+module joint_pads() {
+    for (yy = [wall, H - wall - joint_frame], zz = joint_zs)
+        translate([joint_t - 0.01, yy, zz - joint_pad / 2]) cube([m4_insert_len, joint_frame, joint_pad]);
+}
+module joint_holes(x0, inserts) {
     for (yy = [wall + joint_frame / 2, H - wall - joint_frame / 2]) {
-        for (zz = [back_t + 8, panel_z - 8])
-            translate([x0 - 1, yy, zz]) rotate([0, 90, 0]) cylinder(d = m3_clear, h = joint_t + 2);
+        for (zz = joint_zs)
+            if (inserts) translate([x0 - 1, yy, zz]) rotate([0, 90, 0]) cylinder(d = m4_insert_d, h = joint_t + m4_insert_len + 1);
+            else         translate([x0 - 1, yy, zz]) rotate([0, 90, 0]) cylinder(d = m4_clear, h = joint_t + 2);
         translate([x0 - 1, yy, back_t + cavity / 2]) rotate([0, 90, 0]) cylinder(d = pin_d + pin_clr * 2, h = joint_t + 2);
     }
 }
@@ -144,11 +195,15 @@ module section(t) {
                 cube([w, H, depth]);
                 // cavity behind the panel
                 translate([xl, wall, back_t]) cube([xr - xl, H - 2 * wall, depth]);
-                // panel pocket (removes joint walls in the panel zone)
-                translate([pl, wall, panel_z]) cube([pr - pl, H - 2 * wall, panel_t + 1]);
+                // panel + inner frame pocket (removes joint walls in this zone)
+                translate([pl, wall, module_z]) cube([pr - pl, H - 2 * wall, module_t + 1]);
             }
-            // panel screw tubes
-            for (p = panel_holes) screw_tube_solid(pcx + p[0], pcy + p[1]);
+            // inner-frame screw tubes
+            for (p = frame_mounts) screw_tube_solid(pcx + p[0], pcy + p[1]);
+            // zip-tie anchor next to the power pass-through
+            if (t == "right") translate([w - wall - 22, pcy - 6, back_t - 0.01]) cube([6, 12, 6]);
+            // M4 insert pads on the left seam wall
+            if (!has_left_end(t)) joint_pads();
             // Pi standoffs
             if (t == "middle")
                 for (h = pi_holes)
@@ -158,7 +213,7 @@ module section(t) {
             if (t != "middle") keyhole_boss(pcx, H - 14);
         }
 
-        for (p = panel_holes) screw_tube_hole(pcx + p[0], pcy + p[1]);
+        for (p = frame_mounts) screw_tube_hole(pcx + p[0], pcy + p[1]);
 
         if (t == "middle")
             for (h = pi_holes)
@@ -166,8 +221,8 @@ module section(t) {
                     cylinder(d = pi_screw_hole, h = back_t + pi_standoff_h);
 
         // joints
-        if (!has_left_end(t))  { joint_window(0);           joint_holes(0); }
-        if (!has_right_end(t)) { joint_window(w - joint_t); joint_holes(w - joint_t); }
+        if (!has_left_end(t))  { joint_window(0);           joint_holes(0, true); }
+        if (!has_right_end(t)) { joint_window(w - joint_t); joint_holes(w - joint_t, false); }
 
         // vents: bottom and top walls (convection), and back wall
         vents_xz(xl + 22, xr - 22, 0, wall);
@@ -178,12 +233,71 @@ module section(t) {
         // wall-mount keyholes (left and right sections)
         if (t != "middle") keyhole_cut(pcx, H - 14);
 
-        // power inlet + button on the right end wall, cable slot on the back
+        // power cable pass-through in the right end wall, zip-tie tunnel, cable slot on the back
         if (t == "right") {
-            translate([w - wall - 1, pcy - 14, back_t + cavity / 2]) rotate([0, 90, 0]) cylinder(d = dc_jack_d, h = wall + 2);
-            translate([w - wall - 1, pcy + 14, back_t + cavity / 2]) rotate([0, 90, 0]) cylinder(d = button_d, h = wall + 2);
+            translate([w - wall - 1, pcy, back_t + 4 + power_pass[1] / 2]) rotate([90, 0, 90])
+                linear_extrude(wall + 2) slot2d(power_pass[0], power_pass[1]);
+            translate([w - wall - 23, pcy - 2, back_t + 1.5]) cube([8, 4, 2.5]);
             translate([pcx, wall + 9, -1]) linear_extrude(back_t + 2) slot2d(cable_slot[0], cable_slot[1]);
         }
+    }
+}
+
+// Zero adapter, in the Pi 4 board's coordinates (origin = Pi 4 board corner)
+zero_x = 0;                          // Zero holes share the Pi 4 hole columns, 13 mm in from the Pi 4 screws
+zero_y = (pi_h - zero_h) / 2;
+module zero_adapter() {
+    difference() {
+        union() {
+            hull() for (h = pi_holes) translate([h[0], h[1], 0]) cylinder(d = 7, h = adapter_t);
+            for (h = zero_holes) translate([zero_x + h[0], zero_y + h[1], 0])
+                cylinder(d = pi_standoff_od, h = adapter_t + adapter_standoff_h);
+        }
+        // screws down into the case's Pi 4 standoffs
+        for (h = pi_holes) {
+            translate([h[0], h[1], -1]) cylinder(d = m25_clear, h = adapter_t + 2);
+            translate([h[0], h[1], adapter_t - 1.2]) cylinder(d = m25_head + 0.6, h = 2);
+        }
+        // Zero screw holes
+        for (h = zero_holes) translate([zero_x + h[0], zero_y + h[1], 0.6])
+            cylinder(d = pi_screw_hole, h = adapter_t + adapter_standoff_h);
+        // weight / airflow cut-out
+        translate([pi_holes[0][0] + 8, pi_holes[0][1] + 8, -1])
+            cube([pi_holes[1][0] - pi_holes[0][0] - 16, pi_holes[2][1] - pi_holes[0][1] - 16, adapter_t + 2]);
+    }
+}
+
+/* ---------- Inner frame ---------- */
+// Modelled in the section's panel coordinates: centred on the panel, Z = 0 at the
+// frame's back face, the panel sits on top at Z = frame_t. Print it panel side down.
+module frame() {
+    fw = panel_w - 2 * frame_inset;
+    fh = panel_h - 2 * frame_inset;
+    difference() {
+        union() {
+            // rim
+            difference() {
+                translate([-fw / 2, -fh / 2, 0]) cube([fw, fh, frame_t]);
+                translate([-fw / 2 + frame_rim, -fh / 2 + frame_rim, -1]) cube([fw - 2 * frame_rim, fh - 2 * frame_rim, frame_t + 2]);
+            }
+            // vertical bars through the panel holes, plus a centre rail for stiffness
+            for (x = panel_hole_x) translate([x - panel_w / 2 - frame_bar / 2, -fh / 2, 0]) cube([frame_bar, fh, frame_t]);
+            translate([-fw / 2, -frame_rim / 2, 0]) cube([fw, frame_rim, frame_t]);
+            // solid end plates out to the bars (no thin slots next to the rim)
+            translate([-fw / 2, -fh / 2, 0]) cube([panel_hole_x[0] - panel_w / 2 + fw / 2, fh, frame_t]);
+            translate([panel_hole_x[1] - panel_w / 2, -fh / 2, 0]) cube([fw / 2 - (panel_hole_x[1] - panel_w / 2), fh, frame_t]);
+            // mount bosses behind the frame
+            for (m = frame_mounts) translate([m[0], m[1], -frame_boss_h]) cylinder(d = frame_boss_d, h = frame_boss_h + frame_t);
+        }
+        // panel screws: M3 clearance + counterbore from the back
+        for (h = panel_holes) {
+            translate([h[0], h[1], -1]) cylinder(d = m3_clear, h = frame_t + 2);
+            translate([h[0], h[1], -1]) cylinder(d = frame_cbore, h = frame_cbore_d + 1);
+        }
+        // heat-set inserts for the screws from the case
+        for (m = frame_mounts) translate([m[0], m[1], -frame_boss_h - 1]) cylinder(d = insert_d, h = insert_depth + 1);
+        // cable gap in the centre rail for HUB75 / power leads on the panel back
+        translate([-25, -frame_rim, -1]) cube([50, 2 * frame_rim, frame_t + 2]);
     }
 }
 
@@ -205,14 +319,30 @@ module pi_dummy() {
     color([0.1, 0.1, 0.5]) translate([0, 0, 13]) cube([65, 56, 1.6]);
 }
 
+module zero_dummy() {
+    color([0.1, 0.5, 0.2]) cube([zero_w, zero_h, 1.2]);
+    color([0.1, 0.1, 0.5]) translate([0, 0, 12]) cube([zero_w, zero_h, 1.6]);
+}
+
+module frame_at(t, explode = 0) {
+    translate([panel_cx(t), H / 2, module_z + frame_boss_h * 0 + explode * 0.6]) color([0.95, 0.55, 0.15]) frame();
+}
+
 module assembly(explode = 0) {
     xs = [0, sec_w("left") + explode, sec_w("left") + sec_w("middle") + 2 * explode];
     types = ["left", "middle", "right"];
     for (i = [0 : 2]) translate([xs[i], 0, 0]) {
         color([0.85, 0.85, 0.88]) section(types[i]);
-        translate([panel_cx(types[i]) - panel_w / 2, H / 2 - panel_h / 2, panel_z + explode * 0.8]) panel_dummy();
+        frame_at(types[i], explode);
+        translate([panel_cx(types[i]) - panel_w / 2, H / 2 - panel_h / 2, panel_z + explode * 1.2]) panel_dummy();
         if (types[i] == "middle")
-            translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) pi_dummy();
+            translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) {
+                if (board == "pi4") pi_dummy();
+                else {
+                    color([0.9, 0.5, 0.1]) zero_adapter();
+                    translate([zero_x, zero_y, adapter_t + adapter_standoff_h + explode * 0.4]) zero_dummy();
+                }
+            }
     }
 }
 
@@ -223,3 +353,18 @@ if (part == "left")      section("left");
 if (part == "middle")    section("middle");
 if (part == "right")     section("right");
 if (part == "pin")       pin();
+if (part == "frame")     frame();
+if (part == "frame_mockup") {   // panel + inner frame module, seen from behind
+    rotate([0, 180, 0]) {
+        color([0.95, 0.55, 0.15]) frame();
+        translate([-panel_w / 2, -panel_h / 2, frame_t]) panel_dummy();
+    }
+}
+if (part == "zero_adapter") zero_adapter();
+if (part == "middle_with_board") {    // preview: middle section with the chosen board, no panel
+    color([0.85, 0.85, 0.88]) section("middle");
+    translate([panel_cx("middle") - pi_w / 2, H / 2 - pi_h / 2, back_t + pi_standoff_h]) {
+        if (board == "pi4") pi_dummy();
+        else { color([0.9, 0.5, 0.1]) zero_adapter(); translate([zero_x, zero_y, adapter_t + adapter_standoff_h]) zero_dummy(); }
+    }
+}
