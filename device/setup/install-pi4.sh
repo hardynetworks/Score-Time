@@ -22,7 +22,7 @@ BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
 
 echo "==> Packages"
 apt-get update
-apt-get install -y git python3-venv python3-dev cython3 build-essential network-manager rsync dnsmasq-base
+apt-get install -y git python3-venv python3-dev cython3 cmake build-essential network-manager rsync dnsmasq-base
 
 echo "==> App -> /opt/scoretime"
 mkdir -p /opt/scoretime
@@ -32,10 +32,7 @@ python3 -m venv /opt/scoretime/venv
 /opt/scoretime/venv/bin/pip install -r /opt/scoretime/device/requirements.txt
 
 echo "==> LED matrix driver"
-if [ ! -d /opt/rpi-rgb-led-matrix ]; then
-  git clone --depth 1 https://github.com/hzeller/rpi-rgb-led-matrix.git /opt/rpi-rgb-led-matrix
-fi
-(cd /opt/rpi-rgb-led-matrix/bindings/python && /opt/scoretime/venv/bin/pip install .)
+bash "$REPO_DIR/device/setup/build-led-driver.sh"
 
 echo "==> Config"
 mkdir -p /etc/scoretime /var/lib/scoretime
