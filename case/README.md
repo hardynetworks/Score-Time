@@ -53,7 +53,7 @@ Assembled: about 486 x 85 x 81 mm. Every part fits a 350 x 350 mm bed.
 |---|---|---|
 | `panel_w` x `panel_h` x `panel_t` | 159 x 79.8 x 15.12 | Measured |
 | `panel_hole_x` | 16.1 from the side edge, 124.65 c-c | Measured |
-| `panel_hole_y` | 6 from the top edge (same assumed from the bottom) | Measured |
+| `panel_hole_y` | 64.7 c-c top to bottom, centred (7.55 from each edge) | Measured |
 | `panel_pitch` | 160 | 64 px x 2.5 mm, so the pixel spacing stays even across panel seams (about 1 mm gap between panels) |
 | `cavity` | 58 | Pi + HAT + cables measured at 50 mm, plus 5 mm standoffs |
 | `pi_holes`, `zero_holes` | 58 x 49, 58 x 23 | Official Pi 4 / Zero 2 W drawings |
