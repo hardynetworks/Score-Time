@@ -38,6 +38,48 @@ AP_ADDR = "10.42.0.1"
 SETUP_AFTER = int(os.environ.get("SCORETIME_SETUP_AFTER", "90"))   # seconds offline before hotspot
 RETRY_HOME_AFTER = int(os.environ.get("SCORETIME_RETRY_HOME", "300"))  # idle hotspot -> try saved Wi-Fi again
 AP_CHANNEL = 6
+BOOT_DIR = Path(os.environ.get("SCORETIME_BOOT_DIR", "/boot/firmware"))
+BOOT_LOG = "scoretime-wifi-log.txt"      # on the SD card's boot partition: readable on any computer
+BOOT_WIFI = "scoretime-wifi.txt"         # optional: home Wi-Fi typed in on a computer (see read_boot_wifi)
+WIFI_COUNTRY_FILE = Path("/etc/scoretime/wifi-country")
+
+
+def boot_log(msg: str, nm: "NM | None" = None) -> None:
+    """Append a problem to a small log on the boot partition, so it can be read by
+    putting the SD card in a computer (the board may have no network to look at)."""
+    log.warning(msg)
+    try:
+        if not BOOT_DIR.is_dir():
+            return
+        f = BOOT_DIR / BOOT_LOG
+        lines = [time.strftime("%Y-%m-%d %H:%M:%S ") + msg]
+        if nm is not None:
+            lines.append("  " + nm.diagnostics().replace("\n", "\n  "))
+        old = f.read_text(errors="replace")[-48000:] if f.exists() else ""
+        f.write_text(old + "\n".join(lines) + "\n")
+    except OSError:
+        pass
+
+
+def read_boot_wifi(boot_dir: Path | None = None) -> tuple[str, str] | None:
+    """A text file on the boot partition with the home Wi-Fi, for when the hotspot
+    can't be used:
+
+        ssid=My Home Wi-Fi
+        password=secret123
+    """
+    f = (boot_dir or BOOT_DIR) / BOOT_WIFI
+    try:
+        text = f.read_text(errors="replace")
+    except OSError:
+        return None
+    kv = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip().lower()] = v.strip()
+    ssid = kv.get("ssid", "")
+    return (ssid, kv.get("password", "")) if ssid else None
 
 
 # --------------------------------------------------------------------------- #
@@ -56,6 +98,43 @@ class NM:
     def ap_active(self) -> bool:
         r = self.run("-t", "-f", "NAME", "con", "show", "--active")
         return AP_CON in r.stdout.split()
+
+    def prepare_radio(self) -> str:
+        """Make sure the Wi-Fi radio can be used: unblocked, switched on in
+        NetworkManager, a country set (needed for hotspot mode), and wlan0 ready.
+        Returns "" when ready, otherwise what's wrong."""
+        sh = lambda *a: subprocess.run(list(a), capture_output=True, text=True, timeout=20)
+        try:
+            sh("rfkill", "unblock", "wlan")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.run("radio", "wifi", "on")
+        try:
+            if "country 00" in sh("iw", "reg", "get").stdout:
+                country = WIFI_COUNTRY_FILE.read_text().strip() if WIFI_COUNTRY_FILE.exists() else "US"
+                sh("iw", "reg", "set", country or "US")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        state = ""
+        for _ in range(15):                            # wlan0 can take a while on first boot
+            r = self.run("-t", "-f", "DEVICE,STATE", "dev")
+            state = next((l.split(":", 1)[1] for l in r.stdout.splitlines() if l.startswith(IFACE + ":")), "missing")
+            if state not in ("missing", "unavailable", "unmanaged"):
+                return ""
+            if state == "unmanaged":
+                self.run("dev", "set", IFACE, "managed", "yes")
+            time.sleep(2)
+        return f"{IFACE} is {state}"
+
+    def diagnostics(self) -> str:
+        out = []
+        for cmd in (["nmcli", "general"], ["nmcli", "-t", "dev"], ["nmcli", "radio"], ["rfkill", "list"], ["iw", "reg", "get"]):
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+                out.append("$ " + " ".join(cmd) + "\n" + (r.stdout + r.stderr).strip())
+            except (OSError, subprocess.SubprocessError) as e:
+                out.append("$ " + " ".join(cmd) + f"\n({e})")
+        return "\n".join(out)
 
     def has_saved_wifi(self) -> bool:
         r = self.run("-t", "-f", "NAME,TYPE", "con", "show")
@@ -118,6 +197,8 @@ class FakeNM(NM):
     def online(self): return self.up
     def ap_active(self): return self.ap
     def has_saved_wifi(self): return False
+    def prepare_radio(self): return ""
+    def diagnostics(self): return "(dry run)"
     def scan(self):
         return [{"ssid": "Hardy Home", "signal": 82, "secure": True}, {"ssid": "Neighbor 5G", "signal": 40, "secure": True},
                 {"ssid": "Guest", "signal": 35, "secure": False}]
@@ -310,8 +391,22 @@ def check_captive_dns() -> None:
 
 def run(nm: NM, port: int, host: str):
     ssid, psk = board_identity()
+    if not isinstance(nm, FakeNM):
+        problem = nm.prepare_radio()
+        if problem:
+            boot_log(f"Wi-Fi not ready at start: {problem}", nm)
+        boot_wifi = read_boot_wifi()
+        if boot_wifi:
+            write_state("CONNECTING", boot_wifi[0].replace(" ", "_"))
+            ok, err = nm.connect(*boot_wifi)
+            boot_log(f"{BOOT_WIFI}: joined {boot_wifi[0]}" if ok else f"{BOOT_WIFI}: couldn't join {boot_wifi[0]}: {err}")
+            try:
+                (BOOT_DIR / BOOT_WIFI).rename(BOOT_DIR / (BOOT_WIFI + ".used"))   # don't keep the password around
+            except OSError:
+                pass
     offline_since = None if nm.has_saved_wifi() else 0.0   # never set up -> hotspot right away
     last_error = ""
+    failures = 0
     while True:
         if nm.online():
             offline_since = None
@@ -332,9 +427,14 @@ def run(nm: NM, port: int, host: str):
         try:
             nm.start_ap(ssid, psk)
         except Exception as e:
-            log.error("hotspot failed: %s", e)
-            time.sleep(30)
+            failures += 1
+            # Show it on the LEDs instead of leaving the board on "can't reach server".
+            write_state("WIFI_ERROR", "", "", str(failures))
+            boot_log(f"hotspot failed (try {failures}): {e}", nm if failures <= 3 else None)
+            nm.prepare_radio()
+            time.sleep(15)
             continue
+        failures = 0
         write_state("HOTSPOT", ssid, psk, "RETRY" if last_error else "")
         portal.start()
         log.info("setup hotspot %s up, portal on :%d", ssid, port)

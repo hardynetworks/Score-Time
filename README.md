@@ -80,6 +80,8 @@ Get them from the [Releases page](https://github.com/hardynetworks/score-time/re
 2. Imager offers OS customisation. You can skip it; the image has working defaults. If you do use it, leave Wi-Fi empty so the board starts its own setup hotspot (or fill it in to skip the hotspot).
 3. Put the card in the Pi and power it up. The first boot takes a minute or two longer while the card is expanded. Then the board shows the boot logo and its **ScoreTime-NNNN** setup hotspot with the password on the LEDs. Join it from your phone, pick your home Wi-Fi, then add the board in the app at score.hardynetworks.net with the 6-character code it shows.
 
+If the board shows **WIFI SETUP PROBLEM**, put the SD card in a computer and open `scoretime-wifi-log.txt` on the boot partition for the details. You can also skip the hotspot: create `scoretime-wifi.txt` on the boot partition with two lines, `ssid=Your Wi-Fi` and `password=your password`. The board joins that network at startup, then renames the file to `scoretime-wifi.txt.used` so the password isn't left on the card.
+
 Image defaults: hostname `scoretime`, user `scoretime` with password `scoretime` (you must pick a new one at the first login), SSH on, Wi-Fi country US. Build your own with `sudo image/build-image.sh pi4|zero2 raspios-lite-arm64.img out.img` (the workflow does exactly this; set `WIFI_COUNTRY` for another country). Pushing a tag like `v1.0` builds both images and attaches them to a release.
 
 ### Software updates

@@ -444,6 +444,10 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             if int(time.time()) % 12 >= 8:       # every 12 s: how to reach the setup page
                 return render.message_screen("THEN OPEN 10.42.0.1", "TURN MOBILE DATA OFF")
             return render.message_screen(f"JOIN WIFI: {ap}", f"PASSWORD: {psk}")
+        if wifi == "WIFI_ERROR":
+            if int(time.time()) % 10 < 5:
+                return render.message_screen("WIFI SETUP PROBLEM", "RETRYING...", color=render.RED)
+            return render.message_screen("DETAILS ON SD CARD:", "SCORETIME-WIFI-LOG.TXT", color=render.RED)
         if wifi == "CONNECTING":
             return render.message_screen("CONNECTING TO WIFI...", ap.replace("_", " "))
         if mode_now := night_mode(state.settings, datetime.now(tz())):

@@ -856,3 +856,14 @@ def test_update_script_installs_and_rolls_back(tmp_path):
 
     r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert r.returncode == 0 and "Up to date" in r.stdout
+
+
+def test_boot_partition_wifi_file_and_log(tmp_path, monkeypatch):
+    from scoretime import setup_portal as sp
+    assert sp.read_boot_wifi(tmp_path) is None
+    (tmp_path / "scoretime-wifi.txt").write_text("ssid = Hardy Home 5G\npassword=pa=ss word\n")
+    assert sp.read_boot_wifi(tmp_path) == ("Hardy Home 5G", "pa=ss word")
+    monkeypatch.setattr(sp, "BOOT_DIR", tmp_path)
+    sp.boot_log("hotspot failed (try 1): radio off", sp.FakeNM())
+    text = (tmp_path / "scoretime-wifi-log.txt").read_text()
+    assert "radio off" in text and "(dry run)" in text
