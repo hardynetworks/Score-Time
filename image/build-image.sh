@@ -101,6 +101,19 @@ mkdir -p /var/lib/systemd/rfkill
 echo 0 > "/var/lib/systemd/rfkill/platform-3f300000.mmcnr:wlan"   # Zero 2 W
 echo 0 > "/var/lib/systemd/rfkill/platform-fe300000.mmcnr:wlan"   # Pi 4
 
+# Raspberry Pi OS ships with Wi-Fi switched off in NetworkManager until the
+# country is set (Imager or raspi-config normally turn it on). Left off, the
+# setup hotspot can't start, so switch it on here.
+NMSTATE=/var/lib/NetworkManager/NetworkManager.state
+mkdir -p "$(dirname "$NMSTATE")"
+[ -f "$NMSTATE" ] || printf '[main]\n' > "$NMSTATE"
+if grep -q '^WirelessEnabled=' "$NMSTATE"; then
+  sed -i 's/^WirelessEnabled=.*/WirelessEnabled=true/' "$NMSTATE"
+else
+  sed -i '/^\[main\]/a WirelessEnabled=true' "$NMSTATE"
+fi
+echo "$WIFI_COUNTRY" > /etc/scoretime/wifi-country
+
 # Hostname
 echo "$IMG_HOSTNAME" > /etc/hostname
 sed -i -E "s/^127\.0\.1\.1.*/127.0.1.1\t$IMG_HOSTNAME/" /etc/hosts
@@ -123,6 +136,25 @@ systemctl enable ssh 2>/dev/null || touch "$BOOT/ssh"
 # Small marker so it's easy to tell an image install apart.
 printf 'board=%s\nbuilt=%s\n' "$BOARD" "$(date -u +%Y-%m-%dT%H:%MZ)" > /etc/scoretime/image-info
 CHROOT
+
+echo "==> Checking the image"
+chroot "$MNT" bash -s <<'CHECK'
+set +e
+echo "-- OS:"; grep PRETTY_NAME /etc/os-release
+echo "-- cmdline.txt:"; cat /boot/firmware/cmdline.txt
+echo "-- enabled units:"; ls /etc/systemd/system/multi-user.target.wants/ | tr '\n' ' '; echo
+echo "-- rfkill state:"; for f in /var/lib/systemd/rfkill/*; do echo "$f = $(cat "$f")"; done
+echo "-- NetworkManager state:"; cat /var/lib/NetworkManager/NetworkManager.state 2>/dev/null
+echo "-- NetworkManager conf:"; cat /etc/NetworkManager/NetworkManager.conf; ls -R /etc/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d 2>/dev/null
+echo "-- netplan:"; ls -l /etc/netplan /lib/netplan 2>/dev/null
+echo "-- cloud-init:"; ls /etc/cloud/cloud.cfg.d 2>/dev/null; ls /boot/firmware | tr '\n' ' '; echo
+echo "-- users:"; getent passwd 1000
+echo "-- rfkill-related units/scripts:"; grep -rl "rfkill" /usr/lib/systemd/system /etc/systemd/system /usr/lib/raspberrypi-sys-mods /usr/bin/raspi-config 2>/dev/null | head -20
+grep -q '^WirelessEnabled=false' /var/lib/NetworkManager/NetworkManager.state && { echo "PROBLEM: Wi-Fi is switched off in NetworkManager"; exit 1; }
+for u in scoretime.service scoretime-setup.service NetworkManager.service; do
+  [ -e "/etc/systemd/system/multi-user.target.wants/$u" ] || { echo "MISSING: $u not enabled"; exit 1; }
+done
+CHECK
 
 echo "==> Cleaning up"
 chroot "$MNT" apt-get clean
