@@ -123,6 +123,13 @@ def test_setup_portal_pages():
     assert "QR code" in sp.portal_connecting("Home")
 
 
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
 def test_score_alert_detection():
     from scoretime import alerts
     sel = {"leagues": {"nfl": {"mode": "teams", "teams": ["12"]}}, "pinned": []}
@@ -132,8 +139,19 @@ def test_score_alert_detection():
     assert found == []                                   # first poll is just a baseline
     g1 = [dict(g, home=dict(g["home"], score=str(int(g["home"]["score"]) + 7)),
                away=dict(g["away"], score=str(int(g["away"]["score"]) + 3))) for g in g0]
-    found, _ = alerts.detect(snap, g1)
+    found, _ = alerts.detect(snap, g1, "mine")
     assert [(a["team"]["abbr"], a["label"]) for a in found] == [("KC", "TOUCHDOWN")]   # BUF isn't followed
+    found, _ = alerts.detect(snap, g1, "all")             # every game on the board, both teams
+    assert sorted((a["team"]["abbr"], a["label"]) for a in found) == [("BUF", "FIELD GOAL"), ("KC", "TOUCHDOWN")]
+    found, _ = alerts.detect(snap, g1)                    # default: both teams of games with your teams
+    assert len(found) == 2
+    # "all games" mode follows no teams: it used to never flash
+    every = espn.select_games({"nfl": _games("nfl")}, {"leagues": {"nfl": {"mode": "all"}}})
+    td = [dict(g, home=dict(g["home"], score=str(int(g["home"]["score"] or 0) + 6))) if i == 0 else g
+          for i, g in enumerate(every)]
+    base = {g["id"]: (_int(g["away"]["score"]), _int(g["home"]["score"])) for g in every}
+    assert [a["label"] for a in alerts.detect(base, td, "all")[0]] == ["TOUCHDOWN"]
+    assert alerts.detect(base, td)[0] == []
     assert alerts.label_for("baseball", 2) == "2 RUNS SCORE" and alerts.label_for("basketball", 3) is None
     tz = datetime.now().astimezone().tzinfo
     for t in (0.1, 0.4, 3, 8):
@@ -239,8 +257,12 @@ def test_game_mode_focus():
     bumped = {**out[0], "state": "in", "away": {**out[0]["away"], "score": str(int(out[0]["away"]["score"] or 0) + 7)},
               "home": {**out[0]["home"], "score": str(int(out[0]["home"]["score"] or 0) + 7)}}
     prev = {out[0]["id"]: (int(out[0]["away"]["score"] or 0), int(out[0]["home"]["score"] or 0))}
-    found, _ = alerts.detect(prev, [bumped])
+    found, _ = alerts.detect(prev, [bumped], "mine")
     assert [a["team"]["id"] for a in found] == [g["home"]["id"]]
+    # by default the other team's touchdown flashes too (6 s, game mode keeps the game on screen)
+    found, _ = alerts.detect(prev, [bumped])
+    assert sorted(a["team"]["id"] for a in found) == sorted([g["home"]["id"], g["away"]["id"]])
+    assert all(a["seconds"] == 6.0 and a["label"] == "TOUCHDOWN" for a in found)
 
 
 def test_game_mode_api():

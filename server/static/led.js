@@ -250,16 +250,24 @@ function alertLabel(sport, d) {
   if (sport === "baseball") return d === 1 ? "RUN SCORES" : `${d} RUNS SCORE`;
   return null;
 }
-function detectAlerts(prev, games) {
+// scope: all = both teams of every game, games = both teams of games with your teams, mine = only your teams
+function alertSides(g, scope) {
+  const mine = g.alert_teams || [], both = [g.away.id, g.home.id];
+  if (scope === "mine") return mine;
+  if (scope === "games") return mine.length ? both : [];
+  return both;
+}
+function detectAlerts(prev, games, scope) {
   const found = [], snap = {};
   for (const g of games) {
     const a = parseInt(g.away.score), h = parseInt(g.home.score); snap[g.id] = [a, h];
     const was = prev[g.id]; if (!was || g.state === "pre") continue;
+    const flash = alertSides(g, scope || "games");
     [["away", a, was[0]], ["home", h, was[1]]].forEach(([side, now, before]) => {
-      const t = g[side]; if (isNaN(now) || isNaN(before) || !(g.alert_teams || []).includes(t.id)) return;
-      const focus = "focus_team" in g, d = now - before;
+      const t = g[side]; if (isNaN(now) || isNaN(before) || !flash.includes(t.id)) return;
+      const held = "focus_team" in g, focus = held && g.focus_team === t.id, d = now - before;
       const label = focus && g.sport === "basketball" && d > 0 ? ({ 1: "FREE THROW", 2: "2 POINTS", 3: "3 POINTER" })[d] || `+${d}` : alertLabel(g.sport, d);
-      if (label) found.push({ game: g, side, team: t, label, seconds: focus ? (g.sport === "basketball" ? 1.8 : 6) : ALERT_SECONDS });
+      if (label) found.push({ game: g, side, team: t, label, seconds: held ? (focus && g.sport === "basketball" ? 1.8 : 6) : ALERT_SECONDS });
     });
   }
   return [found, snap];

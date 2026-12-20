@@ -149,9 +149,9 @@ class State:
 
     def set_games(self, games: list[dict], **kw):
         """Update games and queue alerts for scoring plays since the last poll."""
-        found, snap = alerts_mod.detect(self._snapshot, games)
-        self._snapshot = snap
         new_settings = kw.get("settings") or self.settings
+        found, snap = alerts_mod.detect(self._snapshot, games, new_settings.get("alert_scope") or alerts_mod.DEFAULT_SCOPE)
+        self._snapshot = snap
         enabled = new_settings.get("alerts", True) is not False
         with self.lock:
             if enabled:
@@ -284,7 +284,8 @@ class LocalSource:
             except Exception as e:
                 log.warning("game summary failed: %s", e)
         self.state.set_games(games)
-        return 5 if self.demo else self.cfg["poll_seconds"]
+        live = any(g["state"] == "in" for g in games)
+        return 5 if self.demo or live else self.cfg["poll_seconds"]
 
 
 def data_loop(source, state: State, stop: threading.Event):

@@ -3,7 +3,7 @@ ESPN scoreboard client + normalizer.
 
 ESPN's site API is public but UNOFFICIAL and undocumented: no key, no SLA,
 and it can change or rate-limit (403) without notice. Keep polling gentle
-(the cloud server caches each league for ~20s no matter how many devices),
+(the cloud server caches each league for ~5s while live no matter how many devices),
 and keep the normalizer here as the ONLY place that knows ESPN's schema, so
 swapping to another provider later only touches this file.
 """
@@ -544,11 +544,27 @@ def standings_for_team(groups: list[dict], team_id: str, window: int = 5) -> dic
     return None
 
 
+def _kicking_off(g: dict[str, Any], now: float) -> bool:
+    """A game that starts within 10 minutes (or should have started): check often so the
+    board switches to live and catches the first score right away."""
+    if g.get("state") != "pre" or not g.get("start"):
+        return False
+    try:
+        start = datetime.fromisoformat(g["start"]).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return start - 600 <= now <= start + 3600
+
+
 class ScoreCache:
     """Tiny TTL cache so N devices/users cost 1 ESPN request per league per TTL."""
 
-    def __init__(self, live_ttl: float = 20, idle_ttl: float = 120, teams_ttl: float = 86400):
+    # ESPN's own CDN caches the scoreboard for about 5 s, so asking more often gains nothing.
+    # Live scores used to be cached for 20 s, which with the board's poll put it 20-35 s behind TV.
+    def __init__(self, live_ttl: float = 5, idle_ttl: float = 120, teams_ttl: float = 86400,
+                 extras_ttl: float = 10):
         self.live_ttl, self.idle_ttl, self.teams_ttl = live_ttl, idle_ttl, teams_ttl
+        self.extras_ttl = extras_ttl     # game mode play-by-play and box scores (bigger responses)
         self._scores: dict[str, tuple[float, float, list]] = {}
         self._teams: dict[str, tuple[float, list]] = {}
         self._summaries: dict[str, tuple[float, float, dict]] = {}
@@ -565,12 +581,12 @@ class ScoreCache:
             if hit:                      # serve stale data rather than nothing
                 return hit[2]
             raise
-        ttl = self.live_ttl if any(g["state"] == "in" for g in games) else self.idle_ttl
+        ttl = self.live_ttl if any(g["state"] == "in" or _kicking_off(g, now) for g in games) else self.idle_ttl
         self._scores[league] = (now, ttl, games)
         return games
 
     def summary(self, league: str, game: dict[str, Any]) -> dict[str, Any]:
-        """Game mode extras, cached like scores (live games refresh every live_ttl)."""
+        """Game mode extras, cached like scores (live games refresh every extras_ttl)."""
         key, now = f"{league}:{game['id']}", time.time()
         hit = self._summaries.get(key)
         if hit and now - hit[0] < hit[1]:
@@ -581,7 +597,7 @@ class ScoreCache:
             if hit:
                 return hit[2]
             raise
-        ttl = self.live_ttl if game["state"] == "in" else self.idle_ttl * 5
+        ttl = self.extras_ttl if game["state"] == "in" else self.idle_ttl * 5
         self._summaries[key] = (now, ttl, extras)
         if len(self._summaries) > 200:             # forget old games
             for k in sorted(self._summaries, key=lambda k: self._summaries[k][0])[:100]:
@@ -626,7 +642,7 @@ class ScoreCache:
         return self._ttl_get(f"last:{league}:{team_id}", 1800, make)
 
     def box_lines(self, league: str, event_id: str, live: bool) -> dict[str, str]:
-        return self._ttl_get(f"box:{league}:{event_id}:{live}", self.live_ttl if live else 21600,
+        return self._ttl_get(f"box:{league}:{event_id}:{live}", self.extras_ttl if live else 21600,
                              lambda: player_lines(league, fetch_summary_raw(league, event_id)))
 
     def standings(self, league: str) -> list[dict[str, Any]]:

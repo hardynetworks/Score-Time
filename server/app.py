@@ -230,6 +230,9 @@ def device_status(body: DeviceStatusIn, dev: sqlite3.Row = Depends(current_devic
     return {"ok": True}
 
 
+LIVE_POLL_SECONDS = 5
+
+
 @app.get("/api/device/feed")
 def device_feed(dev: sqlite3.Row = Depends(current_device)):
     if dev["user_id"] is None:
@@ -243,7 +246,9 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     out = {"paired": True, "games": games, "settings": settings, "messages": msgs,
            "players": player_cards(sel, settings), "ticker": ticker_for(settings, live),
            "fantasy": fantasy_for(settings),
-           "poll_seconds": 15 if live else 30}
+           # live: ask every 5 s (the score cache refreshes from ESPN every 5 s), so the board
+           # trails ESPN by about 5-10 s instead of 20-35 s
+           "poll_seconds": LIVE_POLL_SECONDS if live else 30}
     if any(not m["repeat"] for m in msgs):
         out["poll_seconds"] = 5          # a "show now" message should appear quickly
     if not live:
@@ -723,6 +728,7 @@ class SettingsIn(BaseModel):
     rotate: int | None = Field(default=None, ge=0, le=180, multiple_of=180)  # 180 = board mounted upside down
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
+    alert_scope: str | None = Field(default=None, pattern=r"^(all|games|mine)$")  # whose scores flash
     logos: bool | None = None
     gm_play: bool | None = None        # game mode: last play ticker
     gm_stats: bool | None = None       # game mode: team stat rows
@@ -743,7 +749,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "logos", "gm_play", "gm_stats", "gm_winprob",
+        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "logos", "gm_play", "gm_stats", "gm_winprob",
                   "idle_next", "idle_standings", "idle_weather", "auto_update"):
             v = getattr(body, k)
             if v is not None:
