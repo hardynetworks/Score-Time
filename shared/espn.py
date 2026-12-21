@@ -367,6 +367,23 @@ def next_game(league: str, raw: dict[str, Any], team_id: str, teams: list[dict] 
     }
 
 
+def next_countdown(teams: list[tuple[str, str]], games: list[dict], next_game) -> dict | None:
+    """The soonest game that hasn't started for any of `teams` (league, team id): today's
+    scoreboard first, then each team's schedule (next_game(league, team_id))."""
+    found = [g for g in games if g.get("state") == "pre"
+             and any(lg == g.get("league") and t in (g["home"]["id"], g["away"]["id"]) for lg, t in teams)]
+    for lg, t in teams[:8]:
+        try:
+            g = next_game(lg, t)
+        except Exception:
+            g = None
+        if g:
+            found.append(g)
+    started = {g["id"] for g in games if g.get("state") != "pre"}     # the schedule is cached longer
+    found = [g for g in found if g.get("time_valid") is not False and g["id"] not in started]
+    return min(found, key=lambda g: g["start"]) if found else None
+
+
 # --------------------------------------------------------------------------- #
 # Favorite players: roster lists and one-line box score stats
 # --------------------------------------------------------------------------- #

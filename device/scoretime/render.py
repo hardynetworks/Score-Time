@@ -13,6 +13,7 @@ from typing import Any
 from PIL import Image
 
 from . import anims
+from . import countdown as countdown_mod
 from .font import HEIGHT as FH, draw_text, text_width
 
 BLACK = (0, 0, 0)
@@ -747,11 +748,14 @@ def pair_screen(link_url: str, code: str, width: int = 192) -> Image.Image:
     return message_screen(header, big=code, width=width)
 
 
-def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.Image:
+def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192, logos=None) -> Image.Image:
     """Score alert animation, t = seconds since it started (see alerts.ALERT_SECONDS).
-    Custom "show now" messages ride the same queue (kind "msg")."""
+    Custom "show now" messages (kind "msg") and the game day kickoff animation (kind
+    "kickoff") ride the same queue."""
     if alert.get("kind") == "msg":
         return announce_frame(alert, t, width)
+    if alert.get("kind") == "kickoff":
+        return countdown_mod.kickoff(alert["game"], t, logos, width)
     team, game, label = alert["team"], alert["game"], alert["label"]
     anim = anims.ANIMATIONS.get(alert.get("anim") or "")
     if anim:                                      # pixel animation, then hold the game card
