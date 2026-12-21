@@ -1143,3 +1143,87 @@ def test_stream_delay_holds_scores_back(monkeypatch):
     src.tick()
     assert state.games[0]["home"]["score"] == "31"
     assert [a["label"] for a in state.alert_queue] == ["TOUCHDOWN"] and state.players[0]["line"] == "2 TD"
+
+
+def test_game_day_countdown(tmp_path):
+    """Countdown to a followed team's next game on game day, then the kickoff animation."""
+    from datetime import timedelta, timezone as tzu
+    from scoretime import app as dev_app, countdown as cd
+    g = espn.normalize_scoreboard("nfl", demo_data.raw_scoreboard("nfl"))[0]
+    now = 1_000_000.0
+    game = {**g, "id": "g1", "state": "pre", "status": ["", ""], "time_valid": True,
+            "start": datetime.fromtimestamp(now + 2 * 3600, tzu.utc).isoformat()}
+    assert cd.seconds_left(game, now) == 7200 and cd.in_window(7200)
+    assert not cd.in_window(cd.seconds_left(game, now - 11 * 3600))       # 13 h out: not game day yet
+    assert cd.seconds_left({**game, "time_valid": False}, now) is None    # kickoff time not set
+    assert cd.clock_text(7200) == "2:00:00" and cd.clock_text(65.2) == "1:06" and cd.clock_text(9) == "0:09"
+    # takes turns with the board, stays up in the last 5 minutes or when that game is held
+    shown = [cd.showing(7200, t) for t in range(0, 80)]
+    assert sum(shown) == 2 * cd.SHOW_SECONDS
+    assert all(cd.showing(200, t) for t in range(80)) and all(cd.showing(7200, t, hold=True) for t in range(80))
+    assert cd.due_kickoff(0) and cd.due_kickoff(-60) and not cd.due_kickoff(5) and not cd.due_kickoff(-3600)
+    assert cd.start_word({"sport": "basketball"}) == "TIP-OFF" and cd.start_word({"sport": "hockey"}) == "PUCK DROP"
+    tz = datetime.now().astimezone().tzinfo
+    for secs in (7200, 59.4, 4.3):
+        img = cd.screen(game, secs, tz)
+        assert img.size == (192, 32) and img.getbbox()
+    frames = [render.alert_frame({"kind": "kickoff", "game": game, "seconds": cd.HYPE_SECONDS}, t / 10, tz)
+              for t in range(int(cd.HYPE_SECONDS * 10))]
+    assert all(f.size == (192, 32) and f.getbbox() for f in frames)
+    assert len({f.tobytes() for f in frames}) > 20                         # it moves
+
+    # next game for followed teams: today's scoreboard first, then the schedule, soonest wins
+    later = {**game, "id": "g2", "start": datetime.fromtimestamp(now + 9 * 3600, tzu.utc).isoformat()}
+    teams = [("nfl", game["home"]["id"])]
+    assert espn.next_countdown(teams, [game], lambda lg, t: later)["id"] == "g1"
+    started = {**game, "state": "in"}
+    assert espn.next_countdown(teams, [started], lambda lg, t: game) is None     # schedule cache is behind
+    assert espn.next_countdown([("nfl", "nope")], [game], lambda lg, t: None) is None
+
+    # the frame loop: countdown screen in the last minutes, kickoff animation once at zero
+    cfg = dev_app.load_config(None)
+    cfg.update(source="demo", splash=False, state_file=str(tmp_path / "device.json"),
+               wifi_state_file=str(tmp_path / "wifi_state"))
+    dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
+                              "set_brightness": lambda s, b: None})()
+    shown = []
+    dev_app.run(cfg, dummy, frames=5, on_frame=shown.append, test_countdown=200)
+    tops = {cd.screen(dev_app.test_countdown_game(200), s, tz).crop((32, 0, 160, 8)).tobytes() for s in (199.5, 196.5)}
+    assert all(im.crop((32, 0, 160, 8)).tobytes() in tops for im in shown)   # "KICKOFF IN" / "GAME DAY"
+    state = dev_app.State()
+    state.update(mode="games", games=[g])
+    state.test_countdown = dev_app.test_countdown_game(-1)
+    nxt = dev_app.build_frame_source(state, {**cfg, "fps": 40}, 192)
+    nxt()
+    assert [a.get("kind") for a in state.alert_queue] == ["kickoff"]
+    nxt()
+    assert len(state.alert_queue) == 1                                      # only once per game
+    state.alert_queue.clear()
+    state.settings = {"countdown": False}
+    state.test_countdown = {**dev_app.test_countdown_game(-1), "id": "other"}
+    nxt()
+    assert not state.alert_queue                                            # switched off in the app
+
+
+def test_countdown_setting_and_feed(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-cd"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    c.post("/api/auth/signup", json={"email": "cd@example.com", "password": "goteam1234"})
+    d = c.post("/api/me/devices/claim", json={"code": code}).json()
+    nxt = {"id": "777", "league": "nfl", "sport": "football", "state": "pre", "status": ["", ""], "time_valid": True,
+           "start": "2030-01-01T18:00:00+00:00", "home": {"id": "12", "abbr": "KC"}, "away": {"id": "2", "abbr": "BUF"}}
+    monkeypatch.setattr(server, "DEMO", False)
+    monkeypatch.setattr(server, "games_for_selection", lambda sel: [])
+    monkeypatch.setattr(server, "idle_for", lambda sel, s, g=None: {"next": [], "standings": [], "weather": None, "clock": True})
+    monkeypatch.setattr(server.cache, "next_game", lambda lg, t: nxt if t == "12" else None)
+    sel = {"leagues": {"nfl": {"mode": "teams", "teams": ["12"]}}, "pinned": []}
+    assert c.put(f"/api/me/devices/{d['id']}/selection", json=sel).status_code == 200
+    assert c.get("/api/device/feed", headers=h).json()["countdown"]["id"] == "777"
+    assert c.get(f"/api/me/devices/{d['id']}/idle").json()["countdown"]["id"] == "777"
+    r = c.put(f"/api/me/devices/{d['id']}/settings", json={"countdown": False}).json()
+    assert r["settings"]["countdown"] is False
+    assert c.get("/api/device/feed", headers=h).json()["countdown"] is None

@@ -504,6 +504,7 @@ function detectAlerts(prev, games, scope) {
 function textOn(c) { return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) > 150 ? [0, 0, 0] : C.W; }
 function alertBuf(al, t) {
   if (al.kind === "msg") return announceBuf(al, t);
+  if (al.kind === "kickoff") return kickoffBuf(al, t, al.logos !== false);
   if (al.anim && ANIM_BUF[al.anim] && t < ANIM[al.anim]) return ANIM_BUF[al.anim](al, t);
   if (al.anim) t = 99;                            // after the animation: hold the game card
   const b = makeBuf(192), col = ledSafe(hexRgb(al.team.color), 120), fg = textOn(col), label = al.label;
@@ -520,6 +521,60 @@ function alertBuf(al, t) {
     out.px[q] = card.px[o]; out.px[q + 1] = card.px[o + 1]; out.px[q + 2] = card.px[o + 2]; }
   return out;
 }
+// ---- game day countdown + kickoff animation (same as device/scoretime/countdown.py) ----
+const CD = { WINDOW: 12 * 3600, EVERY: 40, SHOW: 10, HOLD: 300, LATE: 600, HYPE: 6.5, L: 30 };
+const START_WORD = { football: "KICKOFF", soccer: "KICKOFF", basketball: "TIP-OFF", baseball: "FIRST PITCH", hockey: "PUCK DROP" };
+const KICKED_OFF = new Set();
+function startWord(g) { return START_WORD[g.sport] || "GAME TIME"; }
+function cdSecondsLeft(g, nowMs = Date.now()) {
+  if (!g || g.time_valid === false || (g.status || [""])[0] === "PPD") return null;
+  const t = new Date(g.start).getTime(); return isNaN(t) ? null : (t - nowMs) / 1000; }
+function cdInWindow(s) { return s != null && s > 0 && s <= CD.WINDOW; }
+function cdShowing(s, nowS, hold = false) { return cdInWindow(s) && (hold || s <= CD.HOLD || nowS % CD.EVERY < CD.SHOW); }
+function cdDueKickoff(s) { return s != null && s > -CD.LATE && s <= 0; }
+function cdClock(secs) { const s = Math.max(0, Math.ceil(secs)), h = s / 3600 | 0, m = (s / 60 | 0) % 60, ss = s % 60, p = v => String(v).padStart(2, "0");
+  return h ? `${h}:${p(m)}:${p(ss)}` : `${m}:${p(ss)}`; }
+function cdLogo(b, tm, x, y, logos) {
+  const d = logos ? logoPx(tm.logo, CD.L) : null;
+  if (d) { for (let j = 0; j < CD.L; j++) for (let i = 0; i < CD.L; i++) { const k = (j * CD.L + i) * 4; px1(b, x + i, y + j, [d[k], d[k + 1], d[k + 2]]); } return; }
+  const col = brightC(hexRgb(tm.color)), a = (tm.abbr || "?").slice(0, 4); rect(b, x, y, x + CD.L - 1, y + CD.L - 1, col);
+  text(b, x + ((CD.L - tw(a)) >> 1), y + ((CD.L - 7) >> 1), a, textOn(col)); }
+function cdWhen(g) {
+  let when = ""; try { when = new Date(g.start).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", ...(BOARD_TZ ? { timeZone: BOARD_TZ } : {}) }).toUpperCase(); } catch (e) {}
+  const bc = String(g.broadcast || "").split(",")[0].trim().toUpperCase();
+  return [`${g.away.abbr} @ ${g.home.abbr}`, when, bc].filter(Boolean).join("  "); }
+function countdownBuf(g, secs, logos = true) {
+  const W = 192, L = CD.L, b = makeBuf(W), ca = brightC(hexRgb(g.away.color), 160), ch = brightC(hexRgb(g.home.color), 160);
+  cdLogo(b, g.away, 1, 1, logos); cdLogo(b, g.home, W - L - 1, 1, logos);
+  rect(b, 1, 31, L, 31, ca); rect(b, W - L - 1, 31, W - 2, 31, ch);
+  const word = startWord(g);
+  if (secs <= 10) { const n = Math.max(1, Math.ceil(secs)), frac = Math.ceil(secs) - secs;
+    centered(b, 5, String(n), frac < 0.5 ? C.W : (Math.ceil(secs) % 2 ? ca : ch), 3); return b; }
+  centered(b, 0, Math.floor(secs) % 6 >= 3 ? "GAME DAY" : `${word} IN`, C.LIVE);
+  centered(b, 9, cdClock(secs), secs <= 60 && Math.floor(secs * 2) % 2 ? C.RED : C.W, 2);
+  let ln = cdWhen(g); if (tw(ln) > W - 2 * L - 8) ln = `${g.away.abbr} @ ${g.home.abbr}`;
+  centered(b, 25, ln, C.UP); return b; }
+function kickoffBuf(al, t, logos = true) {
+  const W = 192, L = CD.L, g = al.game, b = makeBuf(W), mid = W / 2, word = startWord(g) + "!";
+  const ca = brightC(hexRgb(g.away.color), 140), ch = brightC(hexRgb(g.home.color), 140);
+  if (t < 1) { const k = t * t, xa = Math.floor(-L + (mid - 3) * k), xh = Math.floor(W - (W - mid - 3) * k);
+    rect(b, 0, 12, Math.max(0, xa + (L >> 1)), 19, dimC(ca, 0.6)); rect(b, Math.min(W - 1, xh + (L >> 1)), 12, W - 1, 19, dimC(ch, 0.6));
+    cdLogo(b, g.away, xa, 1, logos); cdLogo(b, g.home, xh, 1, logos); return b; }
+  if (t < 2) { const flash = t < 1.15;
+    if (flash) rect(b, 0, 0, W - 1, 31, C.W); else { rect(b, 0, 0, mid - 1, 31, dimC(ca, 0.35)); rect(b, mid, 0, W - 1, 31, dimC(ch, 0.35)); }
+    const sh = t < 1.5 ? Math.trunc(Math.sin(t * 60) * 2) : 0;
+    cdLogo(b, g.away, mid - L - 14 + sh, 1, logos); cdLogo(b, g.home, mid + 14 - sh, 1, logos);
+    if (!flash) centered(b, 12, "VS", Math.floor(t * 8) % 2 ? FB.POST : C.W); return b; }
+  if (t < 5) { const cols = [ca, ch, C.LIVE];
+    for (let i = 0; i < 12; i++) { const a = t * 1.2 + i * Math.PI / 6; line(b, mid, 16, Math.round(mid + Math.cos(a) * 140), Math.round(16 + Math.sin(a) * 140), dimC(cols[i % 3], 0.35)); }
+    cdLogo(b, g.away, 1, 1, logos); cdLogo(b, g.home, W - L - 1, 1, logos);
+    const s = Math.min(1, (t - 2) / 0.25), sc = tw(word, 2) > W - 2 * L - 6 ? 1 : 2;
+    centered(b, sc === 2 ? Math.trunc(-16 + 25 * s) : 12, word, [ca, ch, C.W][Math.floor(t * 6) % 3], sc);
+    confetti(b, [ca, ch, C.LIVE, C.W], t, 2.1, 7, 70); return b; }
+  rect(b, 0, 0, mid - 1, 2, ca); rect(b, mid, 0, W - 1, 2, ch); rect(b, 0, 29, mid - 1, 31, ca); rect(b, mid, 29, W - 1, 31, ch);
+  cdLogo(b, g.away, 1, 1, logos); cdLogo(b, g.home, W - L - 1, 1, logos);
+  centered(b, 6, "GAME ON", C.W, 2); centered(b, 22, `${g.away.abbr} @ ${g.home.abbr}`, C.LIVE);
+  confetti(b, [ca, ch, C.LIVE, C.W], t, 2.1, 7, 70); return b; }
 // ---- night schedule (same rules as device/scoretime/app.py night_mode) ----
 function nightMode(settings) {
   const n = (settings || {}).night || {}; if (n.mode !== "dim" && n.mode !== "blank") return null;
@@ -535,6 +590,7 @@ class LedPreview {
     this.strip = buildStrip([]); this.off = 0; this.speed = 1; this.bright = 1; this.alerts = []; this.blank = false; this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick); this.last = 0; }
   set(games, idle, messages, players, ticker, fantasy) {
     if (idle !== undefined) this.idle = idle;
+    if (idle && "countdown" in idle) this.countdown = idle.countdown;
     if (fantasy !== undefined) this.fantasy = fantasy;
     if (ticker !== undefined) this.ticker = ticker;
     if (players !== undefined) this.players = players;
@@ -555,6 +611,11 @@ class LedPreview {
     if (this.idle && this.games && min !== this.lastMin && this.strip === this.gamesStrip) { this.lastMin = min; this.set(this.games); }
     let s = this.strip;
     if (this.focusGame && s === this.gamesStrip) s = focusBuf(this.focusGame, this.logos !== false, ts / 1000, this.show);
+    // game day countdown: takes turns with the board, stays up in the last 5 minutes, kickoff animation at zero
+    const cg = this.countdownOn !== false ? this.countdown : null, cs = cdSecondsLeft(cg);
+    if (cg && !this.blank && cdDueKickoff(cs) && !KICKED_OFF.has(cg.id)) {
+      KICKED_OFF.add(cg.id); this.alerts.splice(this.alerts.length && this.alerts[0].t0 ? 1 : 0, 0, { kind: "kickoff", game: cg, seconds: CD.HYPE, logos: this.logos !== false });
+    } else if (cg && cdShowing(cs, Date.now() / 1000, !!(this.focusGame && this.focusGame.id === cg.id))) s = countdownBuf(cg, cs, this.logos !== false);
     if (this.blank) { s = makeBuf(192); this.alerts = []; }
     else if (this.alerts.length) {
       const al = this.alerts[0]; al.t0 ||= ts; const t = (ts - al.t0) / 1000;

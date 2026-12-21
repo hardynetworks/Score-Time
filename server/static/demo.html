@@ -42,6 +42,7 @@
   <span id="count"></span>
   <a class="btn hidden" id="pick" href="/" target="_blank" rel="noopener">Pick games</a>
   <button id="test" type="button">Test alert</button>
+  <button id="testcd" type="button">Test countdown</button>
   <button id="full" type="button">Full screen</button>
   <button id="reset" type="button">Reset board</button>
 </div>
@@ -98,6 +99,9 @@
   setInterval(() => showDue(false), 1000);
   function show(shown, feed, fresh) {
         const s = feed.settings || {};
+        // the countdown runs on the real clock, so it comes from the newest poll
+        if (!testCd) preview.countdown = feed.countdown || null;
+        preview.countdownOn = s.countdown !== false;
         preview.speed = s.speed || 1; preview.pps = s.scroll_pps || 0; preview.logos = s.logos !== false; preview.show = gmShow(s); preview.bright = Math.max(.35, (s.brightness || 70) / 100);
         const games = shown.games || [];
         if (fresh) { const [found, next] = detectAlerts(snap, games, s.alert_scope); snap = next; lastGames = games;
@@ -153,6 +157,16 @@
       $("status").textContent = `Live data, updated ${Math.round((Date.now() - lastOk) / 1000)}s ago` +
         (latest && streamDelay(latest.settings || {}) ? `, shown ${streamDelay(latest.settings || {})} s late` : "");
   }, 1000);
+
+  // pretend one of the board's games starts in 15 seconds: the countdown, then the kickoff animation
+  let testCd = null;
+  $("testcd").onclick = () => {
+    const g = lastGames[0];
+    if (!g) { status(true, "Pick some games first, then test the countdown"); return; }
+    testCd = { ...g, id: "test-" + Date.now(), state: "pre", status: ["", ""], time_valid: true, start: new Date(Date.now() + 15500).toISOString() };
+    preview.countdown = testCd; preview.countdownOn = true;
+    setTimeout(() => { testCd = null; preview.countdown = latest && latest.countdown || null; }, 30000);
+  };
 
   let testN = 0;
   $("test").onclick = () => {

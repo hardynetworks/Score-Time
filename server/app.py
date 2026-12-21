@@ -253,7 +253,30 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
         out["poll_seconds"] = 5          # a "show now" message should appear quickly
     if not live:
         out["idle"] = idle_for(sel, settings, games)
+    out["countdown"] = countdown_for(sel, settings, games)
     return out
+
+
+def followed_teams(sel: dict[str, Any]) -> list[tuple[str, str]]:
+    """(league, team id) for every team you follow, plus the game mode team."""
+    followed: list[tuple[str, str]] = []
+    for lg, v in (sel.get("leagues") or {}).items():
+        if lg in espn.LEAGUES and v.get("mode") == "teams":
+            followed += [(lg, str(t)) for t in v.get("teams") or []]
+    f = sel.get("focus") or {}
+    if f.get("team_id") and f.get("league") in espn.LEAGUES:
+        followed.append((f["league"], str(f["team_id"])))
+    return list(dict.fromkeys(followed))[:8]
+
+
+def countdown_for(sel: dict[str, Any], settings: dict[str, Any], games: list[dict]) -> dict[str, Any] | None:
+    """Game day countdown: the next game of a team you follow (the board decides when to show it)."""
+    if settings.get("countdown", True) is False or DEMO:
+        return None
+    teams = followed_teams(sel)
+    if not teams:
+        return None
+    return espn.next_countdown(teams, games, cache.next_game)
 
 
 MAX_PLAYERS = 6
@@ -341,14 +364,7 @@ def player_cards(sel: dict[str, Any], settings: dict[str, Any]) -> list[dict[str
 def idle_for(sel: dict[str, Any], settings: dict[str, Any], games: list[dict] | None = None) -> dict[str, Any]:
     """What the board shows between games: your teams' next games, their standings,
     and the clock with local weather. Each part can be switched off in settings."""
-    followed: list[tuple[str, str]] = []
-    for lg, v in (sel.get("leagues") or {}).items():
-        if lg in espn.LEAGUES and v.get("mode") == "teams":
-            followed += [(lg, str(t)) for t in v.get("teams") or []]
-    f = sel.get("focus") or {}
-    if f.get("team_id") and f.get("league") in espn.LEAGUES:
-        followed.append((f["league"], str(f["team_id"])))
-    followed = list(dict.fromkeys(followed))[:8]
+    followed = followed_teams(sel)
     out: dict[str, Any] = {"next": [], "standings": [], "weather": None,
                            "clock": settings.get("idle_weather", True) is not False}
     shown = {g["id"] for g in games or []}
@@ -735,6 +751,7 @@ class SettingsIn(BaseModel):
     gm_stats: bool | None = None       # game mode: team stat rows
     gm_winprob: bool | None = None     # game mode: win probability bar
     idle_next: bool | None = None      # between games: next game countdown
+    countdown: bool | None = None      # game day: full-screen countdown to your team's game + kickoff animation
     idle_standings: bool | None = None # between games: standings
     idle_weather: bool | None = None   # between games: clock and weather
     weather: WeatherIn | None = None
@@ -751,7 +768,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
         for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob",
-                  "idle_next", "idle_standings", "idle_weather", "auto_update"):
+                  "idle_next", "idle_standings", "idle_weather", "countdown", "auto_update"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v
@@ -798,8 +815,9 @@ def idle_preview(device_id: str, uid: int = Depends(current_user)):
     """What the board shows between games (for the app's preview)."""
     with db() as c:
         row = _own_device(c, uid, device_id)
-    sel = json.loads(row["selection"])
-    return idle_for(sel, json.loads(row["settings"]), games_for_selection(sel))
+    sel, settings = json.loads(row["selection"]), json.loads(row["settings"])
+    games = games_for_selection(sel)
+    return {**idle_for(sel, settings, games), "countdown": countdown_for(sel, settings, games)}
 
 
 # --------------------------------------------------------------------------- #
