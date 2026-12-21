@@ -310,6 +310,48 @@ def test_football_animations():
     assert max(main) >= 120 and main != alt
 
 
+def test_other_sport_animations():
+    from scoretime import alerts, anims
+    tz = datetime.now().astimezone().tzinfo
+    g = dict(_games("nba")[0], state="in")
+    home, away = g["home"]["id"], g["away"]["id"]
+
+    def game(sport, h, a, state="in", play="", focus=False):
+        x = {**g, "sport": sport, "state": state, "alert_teams": [home], "situation": {"last_play": play},
+             "home": {**g["home"], "score": str(h)}, "away": {**g["away"], "score": str(a)}}
+        if focus:
+            x["focus_team"] = home
+        return x
+    _, snap = alerts.detect({}, [game("hockey", 1, 1)])
+    found, _ = alerts.detect(snap, [game("hockey", 2, 1)])
+    assert [(a["anim"], a["points"]) for a in found] == [("hockey_goal", 1)]
+    assert found[0]["seconds"] == anims.HOCKEY_GOAL_SECONDS + alerts.HOLD_SECONDS
+    assert alerts.detect(snap, [game("soccer", 2, 1)])[0][0]["anim"] == "soccer_goal"
+    # baseball: a homer in the last play gets the home run, other runs the slide home
+    assert alerts.detect(snap, [game("baseball", 3, 1, play="Judge homered to left (405 feet).")])[0][0]["anim"] == "home_run"
+    assert alerts.detect(snap, [game("baseball", 2, 1, play="Soto singled to right.")])[0][0]["anim"] == "run_scores"
+    # basketball: only your team's threes in game mode
+    _, bs = alerts.detect({}, [game("basketball", 90, 90, focus=True)])
+    assert [a.get("anim") for a in alerts.detect(bs, [game("basketball", 93, 90, focus=True)])[0]] == ["three_pointer"]
+    assert [a.get("anim") for a in alerts.detect(bs, [game("basketball", 92, 90, focus=True)])[0]] == [None]
+    # your team wins: live -> final; a loss, or a team you don't follow, doesn't
+    _, live = alerts.detect({}, [game("hockey", 3, 2)])
+    found, _ = alerts.detect(live, [game("hockey", 3, 2, "post")])
+    assert [(a["anim"], a["team"]["id"]) for a in found] == [("win", home)]
+    _, losing = alerts.detect({}, [game("hockey", 2, 3)])
+    assert alerts.detect(losing, [game("hockey", 2, 3, "post")])[0] == []
+    g_lost = game("hockey", 3, 2, "post")
+    assert alerts.detect(live, [{**g_lost, "alert_teams": [away]}])[0] == []
+    _, fin = alerts.detect({}, [game("hockey", 3, 2, "post")])
+    assert alerts.detect(fin, [game("hockey", 3, 2, "post")])[0] == []          # already final: no replay
+    # every frame draws at board size, then the game card holds
+    for name in ("three_pointer", "home_run", "run_scores", "hockey_goal", "soccer_goal", "win"):
+        length = anims.ANIMATIONS[name][1]
+        al = {"game": g, "side": "home", "team": g["home"], "label": "2 RUNS SCORE", "anim": name, "points": 2}
+        frames = [render.alert_frame(al, t / 10, tz) for t in range(int(length * 10) + 20)]
+        assert all(f.size == (192, 32) and f.getbbox() for f in frames)
+
+
 def test_game_mode_api():
     from fastapi.testclient import TestClient
     import app as server

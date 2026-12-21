@@ -638,10 +638,15 @@ def alert_frame(alert: dict[str, Any], t: float, tz, width: int = 192) -> Image.
         return announce_frame(alert, t, width)
     team, game, label = alert["team"], alert["game"], alert["label"]
     anim = anims.ANIMATIONS.get(alert.get("anim") or "")
-    if anim:                                      # football: pixel animation, then hold the game card
+    if anim:                                      # pixel animation, then hold the game card
         draw, length = anim
         if t < length:
-            return draw(team, game, alert.get("side", "home"), t, width)
+            extra = {}
+            if alert["anim"] in anims.TAKES_POINTS:
+                extra["points"] = alert.get("points")
+            if alert["anim"] == "run_scores":
+                extra["label"] = label
+            return draw(team, game, alert.get("side", "home"), t, width, **extra)
         img = Image.new("RGB", (width, 32), BLACK)
         card = game_card(game, tz)
         img.paste(card, (max(0, (width - card.width) // 2), 0))

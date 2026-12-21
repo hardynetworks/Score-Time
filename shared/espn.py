@@ -156,6 +156,8 @@ def normalize_scoreboard(league: str, raw: dict[str, Any], tz=None) -> list[dict
                     "on1": bool(sit.get("onFirst")), "on2": bool(sit.get("onSecond")),
                     "on3": bool(sit.get("onThird")), "outs": int(sit.get("outs") or 0),
                     "balls": int(sit.get("balls") or 0), "strikes": int(sit.get("strikes") or 0),
+                    # tells a home run from other runs (for the animation)
+                    "last_play": str((sit.get("lastPlay") or {}).get("text") or "")[:120],
                 }
         games.append({
             "id": str(ev.get("id")),
