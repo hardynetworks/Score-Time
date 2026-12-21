@@ -1048,3 +1048,49 @@ def test_screen_rotate(tmp_path):
     assert c.put(url, json={"rotate": 90}).status_code == 422
     assert c.put(url, json={"rotate": 180}).json()["settings"]["rotate"] == 180
     assert c.get("/api/device/feed", headers=h).json()["settings"]["rotate"] == 180
+
+
+def test_stream_delay_holds_scores_back(monkeypatch):
+    """The board shows each poll's games `stream_delay` seconds after they arrive, so it doesn't spoil a stream."""
+    from scoretime import app as dev_app
+    buf = dev_app.DelayBuffer()
+    assert buf.push(["a"], 20, now=100) is None              # nothing is old enough yet
+    assert buf.push(["b"], 20, now=105) is None
+    assert buf.next_due() == 120
+    assert buf.due(20, now=119) is None
+    assert buf.due(20, now=120) == ["a"]
+    assert buf.due(20, now=126) == ["b"]
+    assert buf.push(["c"], 0, now=130) == ["c"]               # delay off: live
+    assert dev_app.stream_delay({}) == dev_app.DEFAULT_STREAM_DELAY
+    assert dev_app.stream_delay({"stream_delay": 0}) == 0
+    assert dev_app.stream_delay({"stream_delay": 999}) == dev_app.MAX_STREAM_DELAY
+
+    # the whole device flow: scores (and so alerts) arrive late, settings arrive right away
+    clock = [1000.0]
+    monkeypatch.setattr(dev_app.time, "time", lambda: clock[0])
+    feeds = []
+
+    def fake_http(url, method="GET", body=None, headers=None, timeout=10):
+        return feeds[-1]
+    monkeypatch.setattr(dev_app, "_http_json", fake_http)
+    state = dev_app.State()
+    cfg = dev_app.load_config(None)
+    src = dev_app.CloudSource(cfg, state)
+    src.creds = {"device_id": "d", "device_secret": "s", "claim_token": "t"}
+    src.updater.tick = lambda *a, **k: None
+    game = {"id": "1", "sport": "football", "state": "in", "away": {"id": "2", "abbr": "BUF", "score": "20"},
+            "home": {"id": "12", "abbr": "KC", "score": "24"}, "alert_teams": ["12"]}
+    feeds.append({"paired": True, "games": [game], "settings": {"stream_delay": 20, "brightness": 50}, "poll_seconds": 5})
+    wait = src.tick()
+    assert state.mode == "loading" and state.settings["brightness"] == 50 and 0 < wait <= 5
+    clock[0] += 20
+    feeds.append({**feeds[-1], "games": [{**game, "home": {**game["home"], "score": "31"}}]})
+    src.tick()                                                # fetch the touchdown, show the 20 s old score
+    assert state.mode == "games" and state.games[0]["home"]["score"] == "24" and not state.alert_queue
+    clock[0] += 10
+    src.tick()
+    assert state.games[0]["home"]["score"] == "24"            # touchdown still held back
+    clock[0] += 10
+    src.tick()
+    assert state.games[0]["home"]["score"] == "31"
+    assert [a["label"] for a in state.alert_queue] == ["TOUCHDOWN"]

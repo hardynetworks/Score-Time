@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -791,6 +791,8 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     </div>
     <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when a team scores.</div></span>
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
+    <label class="field card">Stream delay <span id="sdv" style="color:var(--text)"></span><input type="range" id="sd" min="0" max="90" step="5" value="${s.stream_delay ?? 20}">
+      <span class="muted">Holds scores, touchdowns and the other alerts back so the board doesn't spoil the game before your TV or stream shows it. Most streams run 15 to 30 seconds behind.</span></label>
     <label class="field card">Alert for<select id="ascope">${ALERT_SCOPES.map(([v, l]) => `<option value="${v}" ${(s.alert_scope || "games") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <span class="muted">Which touchdowns, goals and runs play the animation.</span></label>
     <label class="row card" style="justify-content:space-between"><span>Team logos<div class="muted">Show each team's logo next to its name on the board.</div></span>
@@ -897,6 +899,10 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     timers.push(t);
   };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
+  const sd = document.getElementById("sd"), sdv = document.getElementById("sdv");
+  const sdLabel = () => { sdv.textContent = +sd.value ? `${sd.value} seconds` : "Off (live)"; };
+  sdLabel(); sd.oninput = sdLabel;
+  sd.onchange = async () => { await put({ stream_delay: +sd.value }); toast(+sd.value ? `Board runs ${sd.value} s behind live` : "Stream delay off"); };
   document.getElementById("ascope").onchange = async e => { await put({ alert_scope: e.target.value }); toast("Saved"); };
   el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });
   const tk = () => ({ items: [...(dev.settings.ticker?.items || [])], when: dev.settings.ticker?.when || "idle" });
