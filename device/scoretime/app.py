@@ -35,6 +35,7 @@ from PIL import Image
 
 from . import anims
 from . import alerts as alerts_mod
+from . import countdown as countdown_mod
 from . import render
 from . import splash
 from . import tuning
@@ -133,6 +134,9 @@ class State:
         self.players: list[dict] = []    # favorite player stat lines
         self.ticker: list[dict] = []     # stock / crypto quotes
         self.fantasy: dict | None = None # Sleeper league matchups
+        self.countdown: dict | None = None  # game day countdown: next game of a team you follow
+        self.test_countdown: dict | None = None  # --test-countdown: wins over the server's
+        self._kicked_off: set[str] = set()  # games whose kickoff animation already played
         self.color_test_until = 0.0      # show the color test pattern after the color order changes
         self.flicker_test_until = 0.0    # show the flicker test pattern (after a display change or on request)
         self._settings_seen = False
@@ -272,7 +276,9 @@ class CloudSource:
         self._shown = shown
         self.state.set_games(shown.get("games", []), settings=latest.get("settings", self.state.settings),
                              idle=shown.get("idle"), messages=self.state.take_messages(latest.get("messages") or []),
-                             players=shown.get("players") or [], ticker=shown.get("ticker") or [], fantasy=shown.get("fantasy"))
+                             players=shown.get("players") or [], ticker=shown.get("ticker") or [], fantasy=shown.get("fantasy"),
+                             # a start time can't spoil anything: the countdown runs on the real clock
+                             countdown=latest.get("countdown"))
 
     def _wait(self) -> float:
         """Seconds until the next thing to do: fetch the feed, or show a delayed one."""
@@ -365,9 +371,17 @@ class LocalSource:
                 games[0] = {**games[0], "extras": ex}
             except Exception as e:
                 log.warning("game summary failed: %s", e)
-        self.state.set_games(games)
+        self.state.set_games(games, countdown=self._countdown(sel, games))
         live = any(g["state"] == "in" for g in games)
         return 5 if self.demo or live else self.cfg["poll_seconds"]
+
+    def _countdown(self, sel: dict, games: list[dict]) -> dict | None:
+        """Next game of a followed team (from ESPN; demo data has no schedules)."""
+        if self.demo or self.cfg.get("countdown", True) is False:
+            return None
+        teams = [(lg, str(t)) for lg, v in (sel.get("leagues") or {}).items()
+                 if lg in espn.LEAGUES and v.get("mode") == "teams" for t in v.get("teams") or []]
+        return espn.next_countdown(teams, games, self.cache.next_game)
 
 
 def data_loop(source, state: State, stop: threading.Event):
@@ -551,6 +565,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
     league_colors = {k: v["color"] for k, v in espn.LEAGUES.items()}
     logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
     focus_cache: dict[str, Any] = {}
+    countdown_cache: dict[str, Any] = {}
 
     def tz():
         name = state.settings.get("timezone") or cfg.get("timezone")
@@ -588,6 +603,17 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
                 with state.lock:
                     state.alert_queue.clear()        # don't replay old alerts in the morning
                 return Image.new("RGB", (width, 32))
+        # game day countdown: next game of a team you follow; kickoff animation when it hits zero
+        cd_game = state.test_countdown or state.countdown
+        cd_secs = None
+        if state.mode == "games" and state.settings.get("countdown", True) is not False:
+            cd_secs = countdown_mod.seconds_left(cd_game, time.time())
+        if countdown_mod.due_kickoff(cd_secs) and cd_game["id"] not in state._kicked_off:
+            with state.lock:
+                state._kicked_off.add(cd_game["id"])
+                q = state.alert_queue
+                q.insert(1 if q and "_t0" in q[0] else 0,      # right after the alert that's playing
+                         {"kind": "kickoff", "game": cd_game, "seconds": countdown_mod.HYPE_SECONDS})
         with state.lock:
             mode, games, version, code, msg = state.mode, state.games, state.version, state.pair_code, state.message
             link, idle, msgs, players, ticker = state.link_url, state.idle, state.messages, state.players, state.ticker
@@ -597,7 +623,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             started = alert.setdefault("_t0", time.time())
             t = time.time() - started
             if t < alert.get("seconds", alerts_mod.ALERT_SECONDS):
-                return render.alert_frame(alert, t, tz())
+                return render.alert_frame(alert, t, tz(), logos=logo_cache.get if state.settings.get("logos", True) is not False else None)
             with state.lock:
                 state.alert_queue.pop(0)
         if mode == "pair":
@@ -611,6 +637,14 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             return render.message_screen(msg or "ERROR", "RETRYING...", color=render.RED)
         show_logos = state.settings.get("logos", True) is not False
         logo_fn = logo_cache.get if show_logos else None
+        if countdown_mod.in_window(cd_secs):
+            held = len(games) == 1 and "focus_team" in games[0] and games[0]["id"] == cd_game["id"]
+            if countdown_mod.showing(cd_secs, time.time(), held):
+                key = (cd_game["id"], int(cd_secs * 4), show_logos, logo_cache.version)
+                if countdown_cache.get("key") != key:
+                    countdown_cache["key"] = key
+                    countdown_cache["img"] = countdown_mod.screen(cd_game, cd_secs, tz(), logo_fn, width)
+                return countdown_cache["img"]
         live = any(g["state"] == "in" for g in games)
         between = None if live else idle       # between games: next games, standings, clock + weather
         if not games and not render.has_idle(between) and not msgs and not players and not ticker and not fantasy:
@@ -620,7 +654,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
         if len(games) == 1 and "focus_team" in games[0]:
             # game mode: hold the one game still (alerts above still flash over it)
             st = state.settings
-            show = {k: st.get("gm_" + k, True) is not False for k in ("play", "stats", "winprob")}
+            show = {k: st.get("gm_" + k, True) is not False for k in ("play", "stats", "winprob", "field")}
             key = (version, int(time.time() // 60), show_logos, logo_cache.version, tuple(show.values()))
             if focus_cache.get("key") != key:
                 focus_cache["key"] = key
@@ -665,8 +699,17 @@ def inject_test_alert(state: State) -> None:
             state.alert_queue.append(alert)
 
 
+def test_countdown_game(seconds: float) -> dict:
+    """A pretend game starting `seconds` from now (--test-countdown), from the demo data."""
+    g = espn.normalize_scoreboard("nfl", demo_data.raw_scoreboard("nfl"))[0]
+    start = datetime.fromtimestamp(time.time() + seconds).astimezone()
+    return {**g, "id": f"test-{int(time.time())}", "state": "pre", "status": ["", ""],
+            "start": start.isoformat(), "time_valid": True}
+
+
 def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False,
-        tuning_path: Path | None = None, running_tuning: dict | None = None, flicker_test=False):
+        tuning_path: Path | None = None, running_tuning: dict | None = None, flicker_test=False,
+        test_countdown: float | None = None):
     """Returns "restart" when the app changed the flicker settings: the LED driver only
     takes those when it starts, so the caller exits and systemd starts us again."""
     state = State()
@@ -687,6 +730,8 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
             except Exception as e:
                 log.warning("initial poll failed: %s", e)
         inject_test_alert(state)
+    if test_countdown is not None:
+        state.test_countdown = test_countdown_game(test_countdown)
     t = threading.Thread(target=data_loop, args=(source, state, stop), daemon=True)
     t.start()
     n = 0
@@ -759,6 +804,8 @@ def main(argv=None):
     p.add_argument("--frames", type=int, default=400)
     p.add_argument("--splash", action="store_true", help="include the boot logo in --gif output")
     p.add_argument("--test-alert", action="store_true", help="play a score alert right away")
+    p.add_argument("--test-countdown", type=float, metavar="SECONDS",
+                   help="count down to a pretend game starting in SECONDS, then play the kickoff animation")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -782,7 +829,7 @@ def main(argv=None):
         dummy = type("Null", (), {"width": 192, "height": 32, "show": lambda s, i: None,
                                   "set_brightness": lambda s, b: None})()
         run(cfg, dummy, frames=args.frames, on_frame=lambda im: frames.append(display.led_look(im, 4)),
-            test_alert=args.test_alert)
+            test_alert=args.test_alert, test_countdown=args.test_countdown)
         frames[0].save(args.gif, save_all=True, append_images=frames[1::2], duration=50, loop=0)
         print(f"wrote {args.gif} ({len(frames[::2])} frames)")
         return
@@ -804,7 +851,7 @@ def main(argv=None):
         backend = display.MultiBackend(backend, display.PngBackend(args.png))
     result = None
     try:
-        result = run(cfg, backend, test_alert=args.test_alert, tuning_path=tuning_path,
+        result = run(cfg, backend, test_alert=args.test_alert, test_countdown=args.test_countdown, tuning_path=tuning_path,
                      running_tuning=running, flicker_test=flicker_test)
     except KeyboardInterrupt:
         pass

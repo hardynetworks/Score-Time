@@ -196,7 +196,7 @@ function demoGames(lg) {
   const clk = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   return ({
     nfl: [
-      G("n1","nfl","football","BUF","KC",20 + (m >> 2) * 3 % 14, 24 + (m >> 3) * 7 % 14,"in",["Q4", clk(Math.max(0, 312 - m * 8))],{ tv: "CBS", sit: { possession: "2", redzone: true }, detail: "2nd & 6 at KC 14" }),
+      G("n1","nfl","football","BUF","KC",20 + (m >> 2) * 3 % 14, 24 + (m >> 3) * 7 % 14,"in",["Q4", clk(Math.max(0, 312 - m * 8))],{ tv: "CBS", sit: { possession: "2", redzone: true, down: "2nd & 6", spot: "KC 14", ball: 14, togo: 6, down_n: 2, goal: false }, detail: "2nd & 6 at KC 14" }),
       G("n2","nfl","football","SF","DET",14,10,"in",["Q2","3:40"],{ tv: "FOX", sit: { possession: "8" } }),
       G("n3","nfl","football","DAL","PHI","","","pre",["",""],{ start: hoursFromNow(3.25), tv: "NBC" }),
       G("n4","nfl","football","CHI","GB",17,31,"post",["FINAL",""],{ start: hoursFromNow(-4) }),
@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "gm_field", "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "countdown", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -401,7 +401,7 @@ async function homeView() {
   const first = devs[0];
   if (first) {
     preview = new LedPreview($view.querySelector(`[data-led="${first.id}"]`));
-    preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false; preview.show = gmShow(first.settings);
+    preview.bright = Math.max(.35, first.settings.brightness / 100); preview.logos = first.settings.logos !== false; preview.show = gmShow(first.settings); preview.countdownOn = first.settings.countdown !== false;
     const load = async () => { const [g, i] = await Promise.all([api("GET", `/api/me/devices/${first.id}/preview`), idleFor(first.id)]); preview && preview.set(g, i); };
     load(); timers.push(setInterval(load, 15000));
   }
@@ -443,7 +443,7 @@ async function deviceView(id, tab) {
     <div id="tab"></div>`;
   $view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.replace(`#d/${id}/${b.dataset.tab}`));
   preview = new LedPreview(document.getElementById("led"));
-  preview.speed = dev.settings.speed || 1; preview.pps = dev.settings.scroll_pps || 0; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.tickerAlways = dev.settings.ticker?.when === "always";
+  preview.speed = dev.settings.speed || 1; preview.pps = dev.settings.scroll_pps || 0; preview.bright = Math.max(.35, (dev.settings.brightness || 70) / 100); preview.logos = dev.settings.logos !== false; preview.show = gmShow(dev.settings); preview.countdownOn = dev.settings.countdown !== false; preview.tickerAlways = dev.settings.ticker?.when === "always";
   BOARD_TZ = dev.settings.timezone || undefined;
   const refreshPreview = async () => { const [g, i, pl, tk, fx] = await Promise.all([api("GET", `/api/me/devices/${id}/preview`), idleFor(id),
       api("GET", `/api/me/devices/${id}/players`).catch(() => []), api("GET", `/api/me/devices/${id}/ticker`).catch(() => []),
@@ -804,10 +804,13 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
       <div><strong>Game mode extras</strong><div class="muted">What the board shows under the score when you hold one game.</div></div>
       ${[["gm_play", "Last play", "Scrolls the latest play, plus down and distance or the count."],
          ["gm_stats", "Team stats", "Rotates side-by-side stats like total yards, rebounds or shots."],
-         ["gm_winprob", "Win probability", "A thin bar in team colors with ESPN's live win chance (NFL, NBA, MLB, college)."]].map(([k, l, d]) =>
+         ["gm_winprob", "Win probability", "A thin bar in team colors with ESPN's live win chance (NFL, NBA, MLB, college)."],
+         ["gm_field", "Mini field", "A tiny field with the ball spot and first-down line, or the diamond with runners, count and outs."]].map(([k, l, d]) =>
         `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
           <span class="switch"><input type="checkbox" data-gm="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}
     </div>
+    <label class="row card" style="justify-content:space-between"><span>Game day countdown<div class="muted">On game day, a big countdown to your team's next game with both logos takes turns with the scores (and stays up for the last 5 minutes). When the clock hits zero, a kickoff animation plays.</div></span>
+      <span class="switch"><input type="checkbox" id="cdOn" ${s.countdown !== false ? "checked" : ""}><span></span></span></label>
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <div><strong>Between games</strong><div class="muted">What the board adds when none of your games are live.</div></div>
       ${[["idle_next", "Next game countdown", "Your teams' next games, with logos and how long until they start."],
@@ -955,6 +958,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     const w = dev.settings.weather || {}; if (w.lat == null) { toast("Set a location first"); return; }
     await put({ weather: { ...w, units: b.dataset.wu } }); el.querySelectorAll("[data-wu]").forEach(x => x.classList.toggle("on", x === b)); refreshPreview(); });
   el.querySelectorAll("[data-gm]").forEach(i => i.onchange = async () => { await put({ [i.dataset.gm]: i.checked }); preview.show = gmShow(dev.settings); toast("Saved"); });
+  document.getElementById("cdOn").onchange = async e => { await put({ countdown: e.target.checked }); preview.countdownOn = e.target.checked; toast(e.target.checked ? "Game day countdown on" : "Game day countdown off"); };
   document.getElementById("logos").onchange = async e => { await put({ logos: e.target.checked }); preview.logos = e.target.checked; if (preview.games) preview.set(preview.games); toast(e.target.checked ? "Team logos on" : "Team logos off"); };
   const night = { mode: "off", start: "23:00", end: "07:00", brightness: 15, ...(s.night || {}) };
   const saveNight = async () => { await put({ night }); toast("Night schedule saved"); };
