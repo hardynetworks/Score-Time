@@ -488,6 +488,76 @@ def test_next_game_and_standings():
     assert render.standings_card(west).height == 32
 
 
+def test_playoff_race():
+    groups = espn.normalize_playoff_race("nfl", _fixture("espn_nfl_conf_standings.json"))
+    assert {g["name"] for g in groups} == {"AFC", "NFC"}
+    afc = next(g for g in groups if g["name"] == "AFC")
+    assert [t["seed"] for t in afc["teams"]] == list(range(1, 17))
+    assert [t["zone"] for t in afc["teams"][:8]] == ["in"] * 7 + ["out"]
+    assert all(t["note"] for t in afc["teams"])
+    last = afc["teams"][-1]
+    race = espn.race_for_team(groups, last["id"])
+    assert len(race["teams"]) == 10 and race["teams"][-1]["gap"] and race["teams"][-1]["id"] == last["id"]
+    assert espn.race_for_team(groups, "nope") is None
+    tz = datetime.now().astimezone().tzinfo
+    card = render.playoff_card({**race, "league_label": "NFL"}, tz)
+    assert card.height == 32 and card.getpixel((0, 0)) == render.UPCOMING
+    nba = espn.normalize_playoff_race("nba", _fixture("espn_nba_conf_standings.json"))
+    east = espn.race_for_team(nba, nba[0]["teams"][0]["id"])
+    assert east["playin"] == 10 and len(east["teams"]) == 12
+    assert [t["zone"] for t in east["teams"]][5:11] == ["in", "playin", "playin", "playin", "playin", "out"]
+    assert espn._margin("basketball", {"wins": 10, "losses": 4}, {"wins": 9, "losses": 6}) == "+1.5"
+    assert espn._margin("hockey", {"points": 40}, {"points": 43}) == "-3"
+    assert espn._margin("football", {"wins": 8, "losses": 6}, {"wins": 8, "losses": 6}) == "EVEN"
+
+
+def test_playoff_bracket():
+    cfp = espn.normalize_bracket("ncaaf", _fixture("espn_ncaaf_postseason.json")["events"])
+    names = [r["name"] for r in cfp]
+    assert names[:2] == ["FIRST ROUND", "QUARTERFINAL"] and not any("BOWL" in n for n in names)
+    first = cfp[0]["matchups"]
+    assert len(first) == 4 and all(m["state"] == "post" and sum(t["won"] for t in m["teams"]) == 1 for m in first)
+    nba = espn.normalize_bracket("nba", _fixture("espn_nba_postseason.json")["events"])
+    assert nba[-1]["name"] == "NBA FINALS" and len(nba[-1]["matchups"]) == 1
+    r1 = next(r for r in nba if r["name"] == "EAST 1ST ROUND")
+    assert len(r1["matchups"]) == 4 and all(m["series"] for m in r1["matchups"])
+    assert all(max(int(t["score"]) for t in m["teams"]) == 4 for m in r1["matchups"])
+    assert espn._round_name("College Football Playoff Quarterfinal at the Vrbo Fiesta Bowl") == "QUARTERFINAL"
+    assert espn._round_name("AFC Wild Card Playoffs") == "AFC WILD CARD"
+    assert espn._round_name("West 1st Round - Game 4") == "WEST 1ST ROUND"
+    tz = datetime.now().astimezone().tzinfo
+    me = first[0]["teams"][0]["id"]
+    card = render.playoff_card({"kind": "bracket", "rounds": cfp, "team_id": me, "league_label": "NCAAF"}, tz)
+    assert card.height == 32 and card.width > 192
+    assert render.LIVE in {card.getpixel((x, y)) for x in range(60) for y in range(9, 16)}
+    idle = {"next": [], "standings": [], "playoffs": [{"kind": "bracket", "rounds": nba, "team_id": None}],
+            "weather": None, "clock": False}
+    assert render.has_idle(idle) and render.build_strip([], tz, {}, None, idle).width > card.width
+
+
+def test_idle_playoffs_feed(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    groups = espn.normalize_playoff_race("nfl", _fixture("espn_nfl_conf_standings.json"))
+    team = groups[0]["teams"][3]["id"]
+    monkeypatch.setattr(server.cache, "playoffs", lambda lg, t=None: espn.race_for_team(groups, t) if lg == "nfl" and t else None)
+    monkeypatch.setattr(server.cache, "next_game", lambda lg, t: None)
+    monkeypatch.setattr(server.cache, "standings", lambda lg: [])
+    monkeypatch.setattr(server, "DEMO", False)
+    sel = {"leagues": {"nfl": {"mode": "teams", "teams": [team]}, "nba": {"mode": "all"}}}
+    out = server.idle_for(sel, {})
+    assert len(out["playoffs"]) == 1 and out["playoffs"][0]["league_label"] == "NFL"
+    assert out["playoffs"][0]["team_id"] == team
+    assert server.idle_for(sel, {"idle_playoffs": False})["playoffs"] == []
+    c = TestClient(server.app)
+    c.post("/api/auth/signup", json={"email": "po@example.com", "password": "goteam1234"})
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-po"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    d = c.post("/api/me/devices/claim", json={"code": c.get("/api/device/feed", headers=h).json()["pair_code"]}).json()
+    r = c.put(f"/api/me/devices/{d['id']}/settings", json={"idle_playoffs": False}).json()
+    assert r["settings"]["idle_playoffs"] is False
+
+
 def test_countdown_weather_and_idle_strip():
     from datetime import timedelta, timezone as tzu
     import weather

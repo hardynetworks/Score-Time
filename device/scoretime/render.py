@@ -456,6 +456,119 @@ def standings_card(group: dict[str, Any], logos=None) -> Image.Image:
     return img
 
 
+# Playoffs: the playoff picture race (seeds, cut line) or the bracket
+IN_C = (0, 220, 90)
+PLAYIN_C = (255, 140, 0)
+OUT_C = (200, 60, 60)
+
+
+def _dashed(img: Image.Image, x: int, color, y0: int = 8, y1: int = 32) -> None:
+    for y in range(y0, y1, 2):
+        _fill(img, x, y, 1, 1, color)
+
+
+def race_card(p: dict[str, Any], logos=None) -> Image.Image:
+    """'NFL AFC PLAYOFF RACE': each seed with record and how far ahead of the cut (or
+    behind it). A red dashed line marks the cut, orange the end of the play-in."""
+    ents = []
+    for t in p["teams"]:
+        top = f"{t['seed']} {t['abbr']}"
+        w = max(text_width(top), text_width(t["record"]), text_width(t.get("note", "")))
+        ents.append((t, (LOGO + 2 if logos else 0) + w))
+    title = f"{p.get('league_label', '')} {p['name']} PLAYOFF RACE".strip()
+    gap = 9
+    dots = text_width("...") + gap
+    width = max(text_width(title), sum(w for _, w in ents) + gap * (len(ents) - 1)
+                + sum(dots for t, _ in ents if t.get("gap")))
+    img = Image.new("RGB", (width, 32), BLACK)
+    draw_text(img, 0, 0, title, UPCOMING)
+    x = 0
+    for i, (t, w) in enumerate(ents):
+        if t.get("gap"):
+            draw_text(img, x, 17, "...", DIM)
+            x += dots
+        tx = x
+        if logos:
+            logo = logos(t.get("logo") or "", LOGO)
+            if logo is not None:
+                img.paste(logo, (x, 9))
+            tx += LOGO + 2
+        mine = t["id"] == p.get("team_id")
+        zc = IN_C if t["zone"] == "in" else PLAYIN_C if t["zone"] == "playin" else DIM
+        nx = draw_text(img, tx, 9, str(t["seed"]), zc)
+        draw_text(img, nx + 5, 9, t["abbr"], LIVE if mine else WHITE)
+        draw_text(img, tx, 17, t["record"], WHITE if mine else DIM)
+        note = t.get("note", "")
+        nc = IN_C if note == "IN" or note.startswith("+") else OUT_C if note == "OUT" or note.startswith("-") else DIM
+        draw_text(img, tx, 25, note, nc)
+        x += w
+        nxt = ents[i + 1][0] if i + 1 < len(ents) else None
+        if nxt and not nxt.get("gap"):
+            if t["seed"] == p["cut"]:
+                _dashed(img, x + gap // 2, OUT_C)
+            elif p.get("playin") and t["seed"] == p["playin"]:
+                _dashed(img, x + gap // 2, PLAYIN_C)
+        x += gap
+    return img
+
+
+def _matchup_text(m: dict[str, Any], team_id: str | None, tz=None) -> list[tuple[str, tuple]]:
+    """'BUF 27  JAX 24' as colored pieces: winner white, loser dim, your team yellow."""
+    a, b = m["teams"]
+    out: list[tuple[str, tuple]] = []
+    for i, t in enumerate((a, b)):
+        lost = m["state"] == "post" and not t["won"]
+        c = LIVE if t["id"] == team_id else DIM if lost else WHITE
+        out.append((t["abbr"], c))
+        if m["state"] != "pre" or m.get("series"):
+            out.append((" " + str(t["score"]), LIVE if m["state"] == "in" and not m.get("series") else c))
+        if i == 0:
+            out.append(("  " if m["state"] != "pre" else " - ", DIM))
+    if m["state"] == "pre" and not m.get("series") and m.get("start"):
+        when = datetime.fromisoformat(m["start"].replace("Z", "+00:00"))
+        when = when.astimezone(tz) if tz else when
+        out.append((f" {when.month}/{when.day}", UPCOMING))
+    return out
+
+
+def bracket_card(p: dict[str, Any], tz=None) -> Image.Image:
+    """Rounds left to right, like a bracket: each round's name over its games (three
+    per column), a '>' between rounds."""
+    team = p.get("team_id")
+    cols: list[tuple[str, list[list]]] = []
+    for r in p["rounds"]:
+        ms = [_matchup_text(m, team, tz) for m in r["matchups"]]
+        cols.append((r["name"], [ms[i:i + 3] for i in range(0, len(ms), 3)]))
+    label = p.get("league_label", "")
+    gap, arrow = 6, text_width(">") + 12
+    widths = []
+    for i, (name, chunks) in enumerate(cols):
+        title = f"{label} {name}".strip() if i == 0 else name
+        cw = [max(text_width("".join(s for s, _ in pieces)) for pieces in ch) for ch in chunks]
+        widths.append((title, cw, max(text_width(title), sum(cw) + gap * (len(cw) - 1))))
+    width = sum(w for _, _, w in widths) + arrow * (len(cols) - 1)
+    img = Image.new("RGB", (max(1, width), 32), BLACK)
+    x = 0
+    for i, ((name, chunks), (title, cw, w)) in enumerate(zip(cols, widths)):
+        draw_text(img, x, 0, title, UPCOMING)
+        cx = x
+        for ch, wch in zip(chunks, cw):
+            for row, pieces in enumerate(ch):
+                px = cx
+                for s, c in pieces:
+                    px = draw_text(img, px, 9 + 8 * row, s, c) + 1
+            cx += wch + gap
+        x += w
+        if i < len(cols) - 1:
+            draw_text(img, x + 6, 17, ">", DIM)
+            x += arrow
+    return img
+
+
+def playoff_card(p: dict[str, Any], tz=None, logos=None) -> Image.Image:
+    return bracket_card(p, tz) if p.get("kind") == "bracket" else race_card(p, logos)
+
+
 def _temp_color(t: float, units: str) -> tuple[int, int, int]:
     f = t * 9 / 5 + 32 if units == "C" else t
     if f < 32:
@@ -494,7 +607,8 @@ def weather_card(w: dict[str, Any] | None, tz) -> Image.Image:
 
 
 def has_idle(idle: dict[str, Any] | None) -> bool:
-    return bool(idle and (idle.get("next") or idle.get("standings") or idle.get("weather") is not None or idle.get("clock")))
+    return bool(idle and (idle.get("next") or idle.get("standings") or idle.get("playoffs")
+                          or idle.get("weather") is not None or idle.get("clock")))
 
 
 def idle_cards(idle: dict[str, Any] | None, tz, logos=None) -> list[Image.Image]:
@@ -502,6 +616,7 @@ def idle_cards(idle: dict[str, Any] | None, tz, logos=None) -> list[Image.Image]
         return []
     cards = [next_card(g, tz, logos) for g in idle.get("next") or []]
     cards += [standings_card(g, logos) for g in idle.get("standings") or []]
+    cards += [playoff_card(p, tz, logos) for p in idle.get("playoffs") or []]
     if idle.get("weather") is not None or idle.get("clock"):
         cards.append(weather_card(idle.get("weather"), tz))
     return cards

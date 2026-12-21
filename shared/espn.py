@@ -316,9 +316,9 @@ def fetch_team_schedule_raw(league: str, team_id: str) -> dict[str, Any]:
     return _get_json(f"{BASE}/{LEAGUES[league]['path']}/teams/{urllib.parse.quote(str(team_id))}/schedule")
 
 
-def fetch_standings_raw(league: str) -> dict[str, Any]:
-    # standings live under /apis/v2/, not /apis/site/v2/
-    return _get_json(f"https://site.api.espn.com/apis/v2/sports/{LEAGUES[league]['path']}/standings?level=3")
+def fetch_standings_raw(league: str, level: int = 3) -> dict[str, Any]:
+    # standings live under /apis/v2/, not /apis/site/v2/. level 3 = divisions, 2 = conferences
+    return _get_json(f"https://site.api.espn.com/apis/v2/sports/{LEAGUES[league]['path']}/standings?level={level}")
 
 
 def next_game(league: str, raw: dict[str, Any], team_id: str, teams: list[dict] | None = None,
@@ -596,6 +596,194 @@ def standings_for_team(groups: list[dict], team_id: str, window: int = 5) -> dic
     return None
 
 
+# --------------------------------------------------------------------------- #
+# Playoffs: the playoff picture race in the regular season, the bracket after
+# --------------------------------------------------------------------------- #
+# Playoff spots per conference (per league for one_table). playin = last play-in seed.
+# bracket_match: only postseason games whose note has this text (college bowls aren't playoffs).
+PLAYOFFS: dict[str, dict[str, Any]] = {
+    "nfl": {"in": 7},
+    "nba": {"in": 6, "playin": 10},
+    "wnba": {"in": 8, "one_table": True},
+    "nhl": {"in": 8},
+    "mlb": {"in": 6},
+    "mls": {"in": 9},
+    "ncaaf": {"bracket_match": "College Football Playoff"},
+}
+_CLINCHED = {"x", "y", "z", "*", "w", "p", "c"}
+
+
+def _season_of(raw: dict[str, Any]) -> dict[str, Any]:
+    """{'year': 2026, 'type': 2} from a scoreboard response (type 1 pre, 2 regular, 3 post, 4 off)."""
+    s = ((raw.get("leagues") or [{}])[0]).get("season") or {}
+    return {"year": int(s.get("year") or 0), "type": int((s.get("type") or {}).get("type") or 0)}
+
+
+def _margin(sport: str, a: dict[str, float], b: dict[str, float]) -> str:
+    """How far team a is ahead of team b: games for W-L sports, points for hockey and soccer."""
+    if sport in ("hockey", "soccer"):
+        d = a["points"] - b["points"]
+        txt = f"{d:+.0f}"
+    else:
+        d = ((a["wins"] - b["wins"]) + (b["losses"] - a["losses"])) / 2
+        txt = f"{d:+.1f}".replace(".0", "")
+    return "EVEN" if d == 0 else txt
+
+
+def normalize_playoff_race(league: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Conference standings in playoff-seed order (from standings?level=2):
+    [{name, cut, playin, teams: [{id, abbr, logo, record, seed, zone, note}]}].
+    zone is in / playin / out; note is IN or OUT once clinched or eliminated, otherwise
+    how far ahead of the first team out (or behind the last team in)."""
+    cfg = PLAYOFFS.get(league) or {}
+    if not cfg.get("in"):
+        return []
+    sport = LEAGUES[league]["sport"]
+    groups: list[dict] = []
+
+    def walk(n):
+        if (n.get("standings") or {}).get("entries"):
+            groups.append(n)
+        for ch in n.get("children") or []:
+            walk(ch)
+    walk(raw)
+    if cfg.get("one_table") and groups:
+        groups = [{"name": LEAGUES[league]["name"],
+                   "standings": {"entries": [e for g in groups for e in g["standings"]["entries"]]}}]
+    out = []
+    cut, playin = cfg["in"], cfg.get("playin") or cfg["in"]
+    for g in groups:
+        rows = []
+        for en in g["standings"]["entries"]:
+            t, st = en.get("team") or {}, _stat_map(en)
+            seed = int(_num(st.get("playoffSeed")))
+            if seed <= 0:
+                continue
+            nums = {k: _num(st.get(k)) for k in ("wins", "losses", "ties", "otLosses", "points")}
+            w, l = int(nums["wins"]), int(nums["losses"])
+            if sport == "hockey":
+                rec = f"{w}-{l}-{int(nums['otLosses'])}"
+            elif sport == "soccer":
+                rec = f"{w}-{int(nums['ties'])}-{l}"
+            else:
+                rec = f"{w}-{l}" + (f"-{int(nums['ties'])}" if nums["ties"] else "")
+            logos = t.get("logos") or []
+            rows.append({"id": str(t.get("id", "")), "abbr": (t.get("abbreviation") or "?")[:4].upper(),
+                         "logo": logos[0]["href"] if logos else "", "record": rec, "seed": seed,
+                         "_n": nums, "_c": str(st.get("clincher!") or st.get("clincher") or "").lower()})
+        if len(rows) <= cut:
+            continue
+        rows.sort(key=lambda r: r["seed"])
+        for i, r in enumerate(rows):
+            r["seed"] = i + 1                       # one_table merges conferences: renumber
+        last_in, first_out = rows[cut - 1]["_n"], rows[cut]["_n"]
+        for r in rows:
+            r["zone"] = "in" if r["seed"] <= cut else "playin" if r["seed"] <= playin else "out"
+            c = r.pop("_c")
+            if c == "e":
+                r["note"] = "OUT"
+            elif c in _CLINCHED and r["seed"] <= cut:
+                r["note"] = "IN"
+            elif r["seed"] <= cut:
+                r["note"] = _margin(sport, r["_n"], first_out)
+            else:
+                r["note"] = _margin(sport, r["_n"], last_in)
+            r.pop("_n")
+        name = (g.get("abbreviation") or g.get("shortName") or g.get("name") or "")
+        name = re.sub(r"\s*Conference$", "", name).replace("American League", "AL").replace("National League", "NL")
+        out.append({"name": name.upper(), "cut": cut, "playin": playin if playin > cut else None, "teams": rows})
+    return out
+
+
+def race_for_team(groups: list[dict], team_id: str, past_cut: int = 2) -> dict[str, Any] | None:
+    """The team's conference: every playoff (and play-in) seed, a couple of teams chasing
+    them, and the team itself if it's further down."""
+    for g in groups:
+        ids = [t["id"] for t in g["teams"]]
+        if team_id not in ids:
+            continue
+        last = (g.get("playin") or g["cut"]) + past_cut
+        teams = g["teams"][:last]
+        if ids.index(team_id) >= last:
+            teams = teams + [{**g["teams"][ids.index(team_id)], "gap": True}]
+        return {"kind": "race", "name": g["name"], "cut": g["cut"], "playin": g.get("playin"),
+                "team_id": team_id, "teams": teams}
+    return None
+
+
+def fetch_postseason_events(league: str, season: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
+    """Every postseason game so far (and scheduled). Football goes by playoff week;
+    series sports by month (ESPN rejects long date ranges but takes dates=YYYYMM)."""
+    url = f"{BASE}/{LEAGUES[league]['path']}/scoreboard"
+    extra = "&groups=80" if league == "ncaaf" else ""
+    events: dict[str, dict] = {}
+    if LEAGUES[league]["sport"] == "football":
+        weeks = range(1, 3) if league == "ncaaf" else range(1, 6)
+        qs = [f"seasontype=3&dates={season['year']}&week={w}" for w in weeks]
+    else:
+        now = now or datetime.now(timezone.utc)
+        months, y, m = [], now.year, now.month
+        for _ in range(3):
+            months.append(f"{y}{m:02d}")
+            y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+        qs = [f"dates={ym}" for ym in reversed(months)]
+    for q in qs:
+        try:
+            raw = _get_json(f"{url}?limit=400{extra}&{q}")
+        except Exception:
+            continue
+        for ev in raw.get("events") or []:
+            if (ev.get("season") or {}).get("type") == 3 and (ev.get("season") or {}).get("year") == season["year"]:
+                events[str(ev.get("id"))] = ev
+    return sorted(events.values(), key=lambda e: e.get("date", ""))
+
+
+def _round_name(headline: str) -> str:
+    h = re.split(r"\s+-\s+", headline)[0]
+    h = re.sub(r"(?i)^college football playoff\s*", "", h)
+    h = re.sub(r"(?i)\s+(at|presented by)\s+.*$", "", h)
+    h = re.sub(r"(?i)\b(playoffs?|game)\b", "", h)
+    return " ".join(h.split()).upper()
+
+
+def normalize_bracket(league: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """[{name, matchups: [{teams: [away, home], state, series}]}] in the order rounds start.
+    Each team is {id, abbr, logo, score, won}; for a best-of series score is series wins."""
+    match = (PLAYOFFS.get(league) or {}).get("bracket_match")
+    rounds: dict[str, dict] = {}
+    for ev in events:
+        comp = (ev.get("competitions") or [{}])[0]
+        head = ((comp.get("notes") or [{}])[0]).get("headline") or ""
+        if (match and match.lower() not in head.lower()) or re.search(r"(?i)pro bowl|all-star", head):
+            continue
+        name = _round_name(head) or "PLAYOFFS"
+        comps = comp.get("competitors") or []
+        comps = sorted(comps, key=lambda c: c.get("homeAway") != "away")
+        teams = [_team(c) for c in comps][:2]
+        if len(teams) < 2 or all(t["abbr"] in ("TBD", "?") for t in teams):
+            continue
+        state = ((comp.get("status") or ev.get("status") or {}).get("type") or {}).get("state", "pre")
+        ser = comp.get("series") or {}
+        r = rounds.setdefault(name, {"name": name, "start": ev.get("date", ""), "matchups": {}})
+        if ser.get("type") == "playoff" and ser.get("competitors"):
+            wins = {str(x.get("id")): int(x.get("wins") or 0) for x in ser["competitors"]}
+            done = bool(ser.get("completed"))
+            best = max(wins.values()) if wins else 0
+            m = {"teams": [{"id": t["id"], "abbr": t["abbr"], "logo": t["logo"], "score": str(wins.get(t["id"], 0)),
+                            "won": done and wins.get(t["id"], 0) == best} for t in teams],
+                 "state": "post" if done else ("in" if state == "in" or best else "pre"), "series": True}
+            key = "|".join(sorted(t["id"] for t in teams))
+        else:
+            m = {"teams": [{"id": t["id"], "abbr": t["abbr"], "logo": t["logo"],
+                            "score": t["score"] if state != "pre" else "",
+                            "won": state == "post" and bool(c.get("winner"))} for t, c in zip(teams, comps)],
+                 "state": state, "series": False, "start": ev.get("date", "")}
+            key = str(ev.get("id"))
+        r["matchups"][key] = m                      # later games of a series replace earlier ones
+    out = sorted(rounds.values(), key=lambda r: (r["start"], r["name"]))
+    return [{"name": r["name"], "matchups": list(r["matchups"].values())} for r in out]
+
+
 def _kicking_off(g: dict[str, Any], now: float) -> bool:
     """A game that starts within 10 minutes (or should have started): check often so the
     board switches to live and catches the first score right away."""
@@ -696,6 +884,25 @@ class ScoreCache:
     def box_lines(self, league: str, event_id: str, live: bool) -> dict[str, str]:
         return self._ttl_get(f"box:{league}:{event_id}:{live}", self.extras_ttl if live else 21600,
                              lambda: player_lines(league, fetch_summary_raw(league, event_id)))
+
+    def season(self, league: str) -> dict[str, Any]:
+        """{'year', 'type'} of the league's current season (3 = postseason)."""
+        return self._ttl_get(f"season:{league}", 3600, lambda: _season_of(fetch_scoreboard_raw(league)))
+
+    def playoffs(self, league: str, team_id: str | None = None) -> dict[str, Any] | None:
+        """The playoff bracket during the postseason, otherwise the team's playoff picture race."""
+        if league not in PLAYOFFS:
+            return None
+        season = self.season(league)
+        if season["type"] == 3:
+            rounds = self._ttl_get(f"bracket:{league}:{season['year']}", 300, lambda: normalize_bracket(
+                league, fetch_postseason_events(league, season)))
+            return {"kind": "bracket", "rounds": rounds, "team_id": team_id} if rounds else None
+        if season["type"] != 2 or not team_id or not PLAYOFFS[league].get("in"):
+            return None
+        groups = self._ttl_get(f"race:{league}", 1800, lambda: normalize_playoff_race(
+            league, fetch_standings_raw(league, level=2)))
+        return race_for_team(groups, team_id)
 
     def standings(self, league: str) -> list[dict[str, Any]]:
         return self._ttl_get(f"standings:{league}", 1800, lambda: normalize_standings(league, fetch_standings_raw(league)))
