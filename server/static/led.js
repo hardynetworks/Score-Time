@@ -65,7 +65,43 @@ function focusShow(g, show) {
   return { play: show.play !== false ? ex.last_play || "" : "", stats: show.stats !== false ? ex.stats || [] : [],
            wp: show.winprob !== false && typeof ex.winprob === "number" ? ex.winprob : null };
 }
-function gmShow(s) { s = s || {}; return { play: s.gm_play !== false, stats: s.gm_stats !== false, winprob: s.gm_winprob !== false }; }
+function gmShow(s) { s = s || {}; return { play: s.gm_play !== false, stats: s.gm_stats !== false, winprob: s.gm_winprob !== false, field: s.gm_field !== false }; }
+// Live mini field (same as render.field_kind / draw_football_field / draw_baseball_field)
+const MF = { TURF: [[0, 62, 0], [0, 80, 0]], YARD: [70, 120, 70], FIFTY: [120, 170, 120], LOS: [0, 130, 255], FIRST: [255, 210, 0],
+             BALL: [200, 120, 40], DIRT: [120, 75, 30], INF: [0, 55, 0], OFF: [90, 90, 90], ON: [255, 200, 0] };
+function fieldKind(g, show) {
+  if ((show || {}).field === false || g.state !== "in") return null; const s = g.situation || {};
+  if (g.sport === "football" && Number.isInteger(s.ball) && (s.possession === g.away.id || s.possession === g.home.id)) return "football";
+  if (g.sport === "baseball" && "outs" in s) return "baseball";
+  return null;
+}
+function fieldDim(c, peak = 120) { c = ledSafe(c); const p = Math.max(...c) || 1; return c.map(v => Math.min(255, Math.floor(v * peak / p))); }
+function yardX(x0, y) { return x0 + 6 + Math.max(0, Math.min(49, Math.round(y * 49 / 100))); }
+function footballField(b, x0, y0, g) {
+  const s = g.situation, H = 7;
+  fill(b, x0, y0, 6, H, fieldDim(hexRgb(g.away.color))); fill(b, x0 + 56, y0, 6, H, fieldDim(hexRgb(g.home.color)));
+  for (let i = 0; i < 10; i++) { const a = yardX(x0, i * 10), e = yardX(x0, (i + 1) * 10); fill(b, a, y0, e - a + (i === 9 ? 1 : 0), H, MF.TURF[i % 2]); }
+  for (let yd = 10; yd < 100; yd += 10) fill(b, yardX(x0, yd), y0, 1, H, yd === 50 ? MF.FIFTY : MF.YARD);
+  const pos = 100 - s.ball, homeBall = s.possession === g.home.id, togo = +s.togo || 0;
+  if (s.down_n && togo && !s.goal) { const ln = homeBall ? pos - togo : pos + togo; if (ln > 0 && ln < 100) fill(b, yardX(x0, ln), y0, 1, H, MF.FIRST); }
+  const bx = yardX(x0, pos), by = y0 + (H >> 1), ball = s.redzone ? C.RED : MF.BALL;
+  fill(b, bx, y0, 1, H, MF.LOS); fill(b, bx - 1, by, 3, 1, ball); fill(b, bx, by - 1, 1, 1, ball); fill(b, bx, by + 1, 1, 1, ball);
+  fill(b, homeBall ? bx - 2 : bx + 2, by, 1, 1, C.W);
+}
+function diamond(b, cx, y0, s) {
+  const top = y0 + 1, mid = y0 + 7, bot = y0 + 13;
+  for (let dy = -5; dy <= 5; dy++) { const h = 5 - Math.abs(dy); fill(b, cx - h, mid + dy, 2 * h + 1, 1, MF.INF); }
+  for (let i = 0; i < 7; i++) [[cx + i, bot - i], [cx + 6 - i, mid - i], [cx - i, top + i], [cx - 6 + i, mid + i]].forEach(([x, y]) => fill(b, x, y, 1, 1, MF.DIRT));
+  fill(b, cx, mid, 1, 1, MF.DIRT);
+  const base = (x, y, lit) => [[0, -1], [-1, 0], [0, 0], [1, 0], [0, 1]].forEach(([dx, dy]) => fill(b, x + dx, y + dy, 1, 1, lit ? MF.ON : MF.OFF));
+  base(cx, top, s.on2); base(cx - 6, mid, s.on3); base(cx + 6, mid, s.on1);
+  fill(b, cx - 1, bot - 1, 3, 1, C.W); fill(b, cx, bot, 1, 1, C.W);
+}
+function baseballField(b, cx, y0, s) {
+  const count = `${s.balls || 0}-${s.strikes || 0}`, dx = cx - 7;
+  diamond(b, cx, y0, s); text(b, dx - 5 - tw(count), y0 + 4, count, C.UP);
+  for (let i = 0; i < 3; i++) fill(b, dx + 15 + 4 + i * 4, y0 + 6, 3, 3, i < (s.outs || 0) ? C.RED : [70, 70, 70]);
+}
 function sitLines(g) {
   const s = g.situation || {}; if (g.state !== "in") return ["", ""];
   if (g.sport === "football") return [(s.down || "").toUpperCase(), (s.spot || "").toUpperCase()];
@@ -92,9 +128,16 @@ function focusBuf(g, logos, t = 0, show = null) {
     if (sit.possession === g.away.id) fill(b, left + tw(sa, 2) + 2, sy + 5, 2, 3, ball); else fill(b, right - tw(sh, 2) - 4, sy + 5, 2, 3, ball);
   }
   const [l1, l2] = g.state === "pre" ? preStatus(g) : g.status, col = g.state === "pre" ? C.UP : g.state === "post" ? C.FIN : C.LIVE;
-  if (compact) {
+  const field = fieldKind(g, show);
+  if (field) {
     const st = [l1, l2].filter(Boolean).join(" "); text(b, 96 - (tw(st) >> 1), 0, st, col);
-    const [s1, s2] = sitLines(g); text(b, 96 - (tw(s1) >> 1), 8, s1, C.UP); text(b, 96 - (tw(s2) >> 1), 15, s2, C.UP);
+    const fy = compact ? 8 : 11;
+    if (field === "football") { footballField(b, 96 - 31, fy, g); const dn = (sit.down || "").toUpperCase(); text(b, 96 - (tw(dn) >> 1), fy + 8, dn, C.UP); }
+    else baseballField(b, 96, fy, sit);
+  }
+  if (compact) {
+    if (!field) { const st = [l1, l2].filter(Boolean).join(" "); text(b, 96 - (tw(st) >> 1), 0, st, col);
+      const [s1, s2] = sitLines(g); text(b, 96 - (tw(s1) >> 1), 8, s1, C.UP); text(b, 96 - (tw(s2) >> 1), 15, s2, C.UP); }
     // bottom row: last play scrolling by, then one team-stat row at a time
     const items = [];
     if (f.play) { const p = f.play.toUpperCase(); items.push(["play", p, (tw(p) + iw) / 40]); }
@@ -110,7 +153,7 @@ function focusBuf(g, logos, t = 0, show = null) {
       pos -= d;
     }
     for (let y = 0; y < 7; y++) b.px.set(row.px.subarray(y * iw * 3, (y + 1) * iw * 3), ((23 + y) * W + left) * 3);
-  } else { text(b, 96 - (tw(l1) >> 1), 9, l1, col); text(b, 96 - (tw(l2 || "") >> 1), 19, l2 || "", col); }
+  } else if (!field) { text(b, 96 - (tw(l1) >> 1), 9, l1, col); text(b, 96 - (tw(l2 || "") >> 1), 19, l2 || "", col); }
   if (f.wp !== null) { const hw = Math.max(0, Math.min(iw, Math.round(iw * f.wp)));
     fill(b, left, 31, iw - hw, 1, ledSafe(hexRgb(g.away.color), 160)); fill(b, left + iw - hw, 31, hw, 1, ledSafe(hexRgb(g.home.color), 160)); }
   return b;
