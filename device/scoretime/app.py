@@ -197,7 +197,8 @@ class CloudSource:
         self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
         self.updater = updater_mod.Updater(self._post_status)
         self.delay = DelayBuffer()
-        self._latest: dict | None = None
+        self._latest: dict | None = None      # newest feed from the server
+        self._shown: dict | None = None       # the (delayed) feed the board is showing
         self._next_fetch = 0.0
 
     def _headers(self) -> dict:
@@ -248,13 +249,13 @@ class CloudSource:
             self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
             settings = feed.get("settings") or {}
-            games = self.delay.push(feed.get("games", []), stream_delay(settings))
+            shown = self.delay.push(feed, stream_delay(settings))
             self._latest = feed
-            if games is not None:
-                self._apply(games, feed)
-            elif self.state.mode == "games":
-                # nothing new is due yet: keep the delayed games, but settings, messages etc. go live now
-                self._apply(self.state.games, feed)
+            if shown is not None:
+                self._apply(shown, feed)
+            elif self._shown is not None:
+                # nothing new is due yet: keep the delayed scores, but settings and messages go live now
+                self._apply(self._shown, feed)
             else:
                 self.state.update(settings=settings)     # first poll with a delay: logo stays up meanwhile
             try:
@@ -265,10 +266,13 @@ class CloudSource:
         self._next_fetch = time.time() + float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
         return self._wait()
 
-    def _apply(self, games: list[dict], feed: dict) -> None:
-        self.state.set_games(games, settings=feed.get("settings", self.state.settings),
-                             idle=feed.get("idle"), messages=self.state.take_messages(feed.get("messages") or []),
-                             players=feed.get("players") or [], ticker=feed.get("ticker") or [], fantasy=feed.get("fantasy"))
+    def _apply(self, shown: dict, latest: dict) -> None:
+        """Scores and everything that comes with them (alerts, player stats, fantasy points, between-games
+        cards, market ticker) from the delayed feed; settings and messages from the latest one."""
+        self._shown = shown
+        self.state.set_games(shown.get("games", []), settings=latest.get("settings", self.state.settings),
+                             idle=shown.get("idle"), messages=self.state.take_messages(latest.get("messages") or []),
+                             players=shown.get("players") or [], ticker=shown.get("ticker") or [], fantasy=shown.get("fantasy"))
 
     def _wait(self) -> float:
         """Seconds until the next thing to do: fetch the feed, or show a delayed one."""
@@ -282,9 +286,9 @@ class CloudSource:
         """Called by the data loop: fetch when it's time, otherwise show delayed scores that are due."""
         if time.time() >= self._next_fetch or self._latest is None:
             return self.poll()
-        games = self.delay.due(stream_delay(self._latest.get("settings") or {}))
-        if games is not None:
-            self._apply(games, self._latest)
+        shown = self.delay.due(stream_delay(self._latest.get("settings") or {}))
+        if shown is not None:
+            self._apply(shown, self._latest)
         return self._wait()
 
 
@@ -304,21 +308,21 @@ DEFAULT_STREAM_DELAY = 20     # TV streams usually run 15-30 s behind ESPN's liv
 
 
 class DelayBuffer:
-    """Keeps each poll's games with the time it arrived and hands them out `delay` seconds later.
-    Everything game related (scores, alerts, last play, win probability) comes from these games,
-    so it all runs the same time behind; settings and messages are not held back."""
+    """Keeps each poll's feed with the time it arrived and hands it out `delay` seconds later.
+    Everything game related (scores, alerts and animations, last play, win probability, player
+    stats, fantasy points) comes from it, so it all runs the same time behind."""
 
     def __init__(self):
-        self._q: deque[tuple[float, list]] = deque()
+        self._q: deque[tuple[float, Any]] = deque()
         self._delay = 0.0
 
-    def push(self, games: list[dict], delay: float, now: float | None = None) -> list | None:
+    def push(self, item: Any, delay: float, now: float | None = None) -> Any:
         now = time.time() if now is None else now
-        self._q.append((now, games))
+        self._q.append((now, item))
         return self.due(delay, now)
 
-    def due(self, delay: float, now: float | None = None) -> list | None:
-        """The newest games at least `delay` old (dropping older ones), or None if none are due yet."""
+    def due(self, delay: float, now: float | None = None) -> Any:
+        """The newest item at least `delay` old (dropping older ones), or None if none are due yet."""
         now = time.time() if now is None else now
         self._delay = delay
         out = None

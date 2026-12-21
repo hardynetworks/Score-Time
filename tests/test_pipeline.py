@@ -1126,13 +1126,15 @@ def test_stream_delay_holds_scores_back(monkeypatch):
     wait = src.tick()
     assert state.mode == "loading" and state.settings["brightness"] == 50 and 0 < wait <= 5
     clock[0] += 20
-    feeds.append({**feeds[-1], "games": [{**game, "home": {**game["home"], "score": "31"}}]})
+    feeds.append({**feeds[-1], "games": [{**game, "home": {**game["home"], "score": "31"}}],
+                  "players": [{"name": "MAHOMES", "line": "2 TD"}], "settings": {"stream_delay": 20, "brightness": 80}})
     src.tick()                                                # fetch the touchdown, show the 20 s old score
     assert state.mode == "games" and state.games[0]["home"]["score"] == "24" and not state.alert_queue
+    assert state.players == [] and state.settings["brightness"] == 80   # stats wait too; settings don't
     clock[0] += 10
     src.tick()
     assert state.games[0]["home"]["score"] == "24"            # touchdown still held back
     clock[0] += 10
     src.tick()
     assert state.games[0]["home"]["score"] == "31"
-    assert [a["label"] for a in state.alert_queue] == ["TOUCHDOWN"]
+    assert [a["label"] for a in state.alert_queue] == ["TOUCHDOWN"] and state.players[0]["line"] == "2 TD"
