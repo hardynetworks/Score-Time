@@ -791,7 +791,10 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     </div>
     <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when a team scores.</div></span>
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
-    <label class="field card">Stream delay <span id="sdv" style="color:var(--text)"></span><input type="range" id="sd" min="0" max="90" step="5" value="${s.stream_delay ?? 20}">
+    <label class="field card"><span style="display:flex;justify-content:space-between;align-items:center;gap:8px">Stream delay
+        <span style="display:flex;align-items:center;gap:6px;color:var(--text)"><input type="number" id="sdn" min="0" max="240" step="1" inputmode="numeric" style="width:72px" value="${s.stream_delay ?? 15}" aria-label="Stream delay in seconds"> sec</span></span>
+      <input type="range" id="sd" min="0" max="240" step="1" value="${s.stream_delay ?? 15}" aria-label="Stream delay">
+      <span class="muted" id="sdv"></span>
       <span class="muted">Holds scores, touchdowns and the other alerts back so the board doesn't spoil the game before your TV or stream shows it. Most streams run 15 to 30 seconds behind.</span></label>
     <label class="field card">Alert for<select id="ascope">${ALERT_SCOPES.map(([v, l]) => `<option value="${v}" ${(s.alert_scope || "games") === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <span class="muted">Which touchdowns, goals and runs play the animation.</span></label>
@@ -899,10 +902,12 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
     timers.push(t);
   };
   document.getElementById("alerts").onchange = async e => { await put({ alerts: e.target.checked }); toast(e.target.checked ? "Score alerts on" : "Score alerts off"); };
-  const sd = document.getElementById("sd"), sdv = document.getElementById("sdv");
-  const sdLabel = () => { sdv.textContent = +sd.value ? `${sd.value} seconds` : "Off (live)"; };
-  sdLabel(); sd.oninput = sdLabel;
-  sd.onchange = async () => { await put({ stream_delay: +sd.value }); toast(+sd.value ? `Board runs ${sd.value} s behind live` : "Stream delay off"); };
+  const sd = document.getElementById("sd"), sdn = document.getElementById("sdn"), sdv = document.getElementById("sdv");
+  const sdLabel = () => { sdv.textContent = +sd.value ? `Board runs ${sd.value} seconds behind live.` : "Off: the board shows scores live."; };
+  const sdSave = async v => { v = Math.max(0, Math.min(240, Math.round(+v || 0))); sd.value = sdn.value = v; sdLabel();
+    await put({ stream_delay: v }); toast(v ? `Board runs ${v} s behind live` : "Stream delay off"); };
+  sdLabel(); sd.oninput = () => { sdn.value = sd.value; sdLabel(); };
+  sd.onchange = () => sdSave(sd.value); sdn.onchange = () => sdSave(sdn.value);
   document.getElementById("ascope").onchange = async e => { await put({ alert_scope: e.target.value }); toast("Saved"); };
   el.querySelectorAll("[data-idle]").forEach(i => i.onchange = async () => { await put({ [i.dataset.idle]: i.checked }); refreshPreview(); toast("Saved"); });
   const tk = () => ({ items: [...(dev.settings.ticker?.items || [])], when: dev.settings.ticker?.when || "idle" });
