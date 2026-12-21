@@ -128,6 +128,38 @@ def _team(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _int(v: Any) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _field_spot(sit: dict[str, Any], home_abbr: str, away_abbr: str) -> dict[str, Any]:
+    """Where the ball is, for the mini field in game mode.
+    ball: yards from the HOME team's goal line (0-100), as ESPN's yardLine counts.
+    togo: yards to a first down; goal: it's "& Goal"; down_n: 1-4 (0 on kickoffs)."""
+    ball = None
+    m = re.match(r"^\s*([A-Za-z&.]+)?\s*(\d{1,2})\s*$", str(sit.get("possessionText") or ""))
+    if m:
+        side, n = (m.group(1) or "").upper()[:4], int(m.group(2))
+        if n == 50:
+            ball = 50
+        elif side and side == home_abbr:
+            ball = n
+        elif side and side == away_abbr:
+            ball = 100 - n
+    if ball is None:
+        yl = _int(sit.get("yardLine"))
+        if yl is not None and 0 <= yl <= 100:
+            ball = yl
+    if ball is None:
+        return {}
+    text = str(sit.get("shortDownDistanceText") or sit.get("downDistanceText") or "")
+    return {"ball": ball, "togo": _int(sit.get("distance")) or 0, "down_n": _int(sit.get("down")) or 0,
+            "goal": "goal" in text.lower()}
+
+
 def normalize_scoreboard(league: str, raw: dict[str, Any], tz=None) -> list[dict[str, Any]]:
     tz = tz or datetime.now().astimezone().tzinfo
     sport = LEAGUES[league]["sport"]
@@ -151,6 +183,7 @@ def normalize_scoreboard(league: str, raw: dict[str, Any], tz=None) -> list[dict
                     "spot": sit.get("possessionText", ""),
                     "redzone": bool(sit.get("isRedZone")),
                 }
+                situation.update(_field_spot(sit, _team(home)["abbr"], _team(away)["abbr"]))
             elif sport == "baseball":
                 situation = {
                     "on1": bool(sit.get("onFirst")), "on2": bool(sit.get("onSecond")),

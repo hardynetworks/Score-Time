@@ -73,7 +73,8 @@ def raw_scoreboard(league: str) -> dict:
         clk = max(0, 312 - el)
         return {"events": [
             _event("401671801", "BUF", "KC", _tick(20, 45, (0, 7)), _tick(24, 50, (0, 7)), "in", 4,
-                   f"{clk // 60}:{clk % 60:02d}", "4th", situation={"possession": "2", "shortDownDistanceText": "2nd & 6", "isRedZone": True}),
+                   f"{clk // 60}:{clk % 60:02d}", "4th", situation={"possession": "2", "shortDownDistanceText": "2nd & 6", "isRedZone": True,
+                                                    "possessionText": "KC 14", "yardLine": 14, "down": 2, "distance": 6}),
             _event("401671802", "DAL", "PHI", 0, 0, "pre", start_offset_h=3.25, broadcast="NBC"),
             _event("401671803", "CHI", "GB", 17, 31, "post", 4, "0:00", "Final"),
         ]}

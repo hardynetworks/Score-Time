@@ -413,6 +413,41 @@ def test_focus_ticker_and_switches():
     off = {"play": False, "stats": False, "winprob": False}
     assert render.focus_ticker(g, 1.0, off) is None
     assert render.focus_screen(g, tz, show=off).getpixel((96, 31)) == (0, 0, 0)
+def test_mini_field_spot_parsing():
+    spot = espn._field_spot
+    base = {"down": 3, "distance": 4, "shortDownDistanceText": "3rd & 4"}
+    assert spot({**base, "possessionText": "KC 35"}, "KC", "BUF")["ball"] == 35      # home side
+    assert spot({**base, "possessionText": "BUF 20"}, "KC", "BUF")["ball"] == 80     # away side
+    assert spot({**base, "possessionText": "50"}, "KC", "BUF")["ball"] == 50
+    assert spot({**base, "yardLine": 62}, "KC", "BUF")["ball"] == 62                 # fallback
+    assert spot({**base, "shortDownDistanceText": "1st & Goal", "possessionText": "KC 3"}, "KC", "BUF")["goal"]
+    assert spot({"possessionText": ""}, "KC", "BUF") == {}
+    g = _games("nfl")[0]
+    assert g["situation"]["ball"] == 14 and g["situation"]["togo"] == 6
+
+
+def test_mini_field_in_game_mode():
+    tz = datetime.now().astimezone().tzinfo
+    for league in ("nfl", "mlb"):
+        g = {**_games(league)[0], "focus_team": ""}
+        assert render.field_kind(g) == g["sport"]
+        assert render.field_kind(g, {"field": False}) is None
+        on = render.focus_screen(g, tz, show={"play": False, "stats": False})
+        off = render.focus_screen(g, tz, show={"play": False, "stats": False, "field": False})
+        assert on.tobytes() != off.tobytes()
+    g = {**_games("nfl")[0], "focus_team": ""}
+    img = render.focus_screen(g, tz, show={"play": False, "stats": False})
+    x0 = 96 - render.FIELD_W // 2
+    # BUF (away) has it at the KC 14: ball near the right end zone, first-down line 6 yards closer
+    bx = render._yard_x(x0, 86)
+    assert img.getpixel((bx, 11 + 3)) == render.RED                       # red zone ball
+    assert img.getpixel((render._yard_x(x0, 92), 11)) == render.FIRST_DOWN
+    assert img.getpixel((x0 + 58, 12)) != (0, 0, 0)                      # home end zone in KC red
+    # no ball spot (or not live): no field, the old text layout
+    g2 = {**g, "situation": {"possession": g["away"]["id"], "down": "2nd & 6"}}
+    assert render.field_kind(g2) is None
+
+
 def test_qr_endpoint_and_setup_page():
     from fastapi.testclient import TestClient
     import app as server

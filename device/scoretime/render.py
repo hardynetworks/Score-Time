@@ -166,6 +166,111 @@ def _focus_show(game: dict[str, Any], show: dict | None) -> tuple[str, list, flo
     return play, stats, wp
 
 
+# --------------------------------------------------------------------------- #
+# Live mini field (game mode): football yard line + first-down marker, or the
+# baseball diamond with runners, count and outs. Drawn from the same (stream
+# delayed) situation the rest of the board shows.
+# --------------------------------------------------------------------------- #
+FIELD_W = 62           # 6 px end zones + 50 px of field (2 yards a pixel)
+FIELD_H = 7
+TURF = ((0, 62, 0), (0, 80, 0))          # alternating 10-yard stripes
+YARD_LINE = (70, 120, 70)
+SCRIMMAGE = (0, 130, 255)
+FIRST_DOWN = (255, 210, 0)
+BALL = (200, 120, 40)
+DIRT = (120, 75, 30)
+INFIELD = (0, 55, 0)
+BASE_OFF = (90, 90, 90)
+BASE_ON = (255, 200, 0)
+
+
+def field_kind(game: dict[str, Any], show: dict | None = None) -> str | None:
+    """"football" / "baseball" when game mode should draw the mini field."""
+    if (show or {}).get("field", True) is False or game.get("state") != "in":
+        return None
+    sit = game.get("situation") or {}
+    if game.get("sport") == "football" and isinstance(sit.get("ball"), int) \
+            and sit.get("possession") in (game["away"]["id"], game["home"]["id"]):
+        return "football"
+    if game.get("sport") == "baseball" and "outs" in sit:
+        return "baseball"
+    return None
+
+
+def _dim(rgb: tuple[int, int, int], peak: int = 120) -> tuple[int, int, int]:
+    c = led_safe(rgb)
+    p = max(c) or 1
+    return tuple(min(255, v * peak // p) for v in c)
+
+
+def _yard_x(x0: int, yards_from_away_goal: float) -> int:
+    """Pixel column for a spot, counted from the away goal line (left)."""
+    return x0 + 6 + max(0, min(49, int(yards_from_away_goal * 49 / 100 + 0.5)))  # round half up, like JS
+
+
+def draw_football_field(img: Image.Image, x0: int, y0: int, game: dict[str, Any]) -> None:
+    """Away end zone on the left (under the away logo), home on the right."""
+    sit = game["situation"]
+    _fill(img, x0, y0, 6, FIELD_H, _dim(hex_rgb(game["away"]["color"])))
+    _fill(img, x0 + 56, y0, 6, FIELD_H, _dim(hex_rgb(game["home"]["color"])))
+    for i in range(10):                                   # 10-yard stripes
+        a, b = _yard_x(x0, i * 10), _yard_x(x0, (i + 1) * 10)
+        _fill(img, a, y0, b - a + (i == 9), FIELD_H, TURF[i % 2])
+    for yd in range(10, 100, 10):
+        _fill(img, _yard_x(x0, yd), y0, 1, FIELD_H, YARD_LINE if yd != 50 else (120, 170, 120))
+    pos = 100 - int(sit["ball"])                          # ball spot from the left goal line
+    home_ball = sit["possession"] == game["home"]["id"]   # home drives left, away drives right
+    togo = int(sit.get("togo") or 0)
+    if sit.get("down_n") and togo and not sit.get("goal"):
+        line = pos - togo if home_ball else pos + togo
+        if 0 < line < 100:
+            _fill(img, _yard_x(x0, line), y0, 1, FIELD_H, FIRST_DOWN)
+    bx, by = _yard_x(x0, pos), y0 + FIELD_H // 2
+    _fill(img, bx, y0, 1, FIELD_H, SCRIMMAGE)
+    ball = RED if sit.get("redzone") else BALL
+    _fill(img, bx - 1, by, 3, 1, ball)
+    img.putpixel((bx, by - 1), ball)
+    img.putpixel((bx, by + 1), ball)
+    # which way they're going: a white tip on the front of the ball
+    img.putpixel((bx - 2 if home_ball else bx + 2, by), WHITE)
+
+
+DIAMOND_W = 15
+
+
+def draw_diamond(img: Image.Image, cx: int, y0: int, sit: dict[str, Any]) -> None:
+    """Infield 15 px wide, 2nd base at y0+1 and home plate at y0+13."""
+    top, mid, bot = y0 + 1, y0 + 7, y0 + 13
+    for dy in range(-5, 6):                               # infield grass inside the paths
+        half = 5 - abs(dy)
+        _fill(img, cx - half, mid + dy, 2 * half + 1, 1, INFIELD)
+    for i in range(7):                                    # base paths
+        for x, y in ((cx + i, bot - i), (cx + 6 - i, mid - i), (cx - i, top + i), (cx - 6 + i, mid + i)):
+            img.putpixel((x, y), DIRT)
+    img.putpixel((cx, mid), DIRT)                         # mound
+
+    def base(x, y, lit):
+        c = BASE_ON if lit else BASE_OFF
+        for dx, dy in ((0, -1), (-1, 0), (0, 0), (1, 0), (0, 1)):
+            img.putpixel((x + dx, y + dy), c)
+    base(cx, top, sit.get("on2"))
+    base(cx - 6, mid, sit.get("on3"))
+    base(cx + 6, mid, sit.get("on1"))
+    _fill(img, cx - 1, bot - 1, 3, 1, WHITE)              # home plate
+    img.putpixel((cx, bot), WHITE)
+
+
+def draw_baseball_field(img: Image.Image, cx: int, y0: int, sit: dict[str, Any]) -> None:
+    """Count on the left, diamond in the middle, outs on the right."""
+    count = f"{sit.get('balls', 0)}-{sit.get('strikes', 0)}"
+    dx = cx - DIAMOND_W // 2
+    draw_diamond(img, cx, y0, sit)
+    draw_text(img, dx - 5 - text_width(count), y0 + 4, count, UPCOMING)
+    outs = int(sit.get("outs") or 0)
+    for i in range(3):
+        _fill(img, dx + DIAMOND_W + 4 + i * 4, y0 + 6, 3, 3, RED if i < outs else (70, 70, 70))
+
+
 def _situation_lines(game: dict[str, Any]) -> tuple[str, str]:
     sit = game.get("situation") or {}
     if game["state"] != "in" or not sit:
@@ -219,7 +324,18 @@ def focus_base(game: dict[str, Any], tz, logos=None, width: int = 192, show: dic
             _fill(img, left + text_width(s_a, 2) + 2, sy + 5, 2, 3, ball)
         else:
             _fill(img, right - text_width(s_h, 2) - 4, sy + 5, 2, 3, ball)
-    if compact:
+    field = field_kind(game, show)
+    if field:
+        status = " ".join(x for x in (l1, l2) if x)
+        draw_text(img, cx - text_width(status) // 2, 0, status, scol)
+        fy = 8 if compact else 11                  # leave the bottom row to the ticker
+        if field == "football":
+            draw_football_field(img, cx - FIELD_W // 2, fy, game)
+            down = (sit.get("down") or "").upper()
+            draw_text(img, cx - text_width(down) // 2, fy + 8, down, UPCOMING)
+        else:
+            draw_baseball_field(img, cx, fy, sit)
+    elif compact:
         status = " ".join(x for x in (l1, l2) if x)
         draw_text(img, cx - text_width(status) // 2, 0, status, scol)
         s1, s2 = _situation_lines(game)

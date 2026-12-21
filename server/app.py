@@ -750,6 +750,7 @@ class SettingsIn(BaseModel):
     gm_play: bool | None = None        # game mode: last play ticker
     gm_stats: bool | None = None       # game mode: team stat rows
     gm_winprob: bool | None = None     # game mode: win probability bar
+    gm_field: bool | None = None       # game mode: live mini field / diamond
     idle_next: bool | None = None      # between games: next game countdown
     countdown: bool | None = None      # game day: full-screen countdown to your team's game + kickoff animation
     idle_standings: bool | None = None # between games: standings
@@ -767,7 +768,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob",
+        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "gm_field",
                   "idle_next", "idle_standings", "idle_weather", "countdown", "auto_update"):
             v = getattr(body, k)
             if v is not None:

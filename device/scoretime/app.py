@@ -654,7 +654,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
         if len(games) == 1 and "focus_team" in games[0]:
             # game mode: hold the one game still (alerts above still flash over it)
             st = state.settings
-            show = {k: st.get("gm_" + k, True) is not False for k in ("play", "stats", "winprob")}
+            show = {k: st.get("gm_" + k, True) is not False for k in ("play", "stats", "winprob", "field")}
             key = (version, int(time.time() // 60), show_logos, logo_cache.version, tuple(show.values()))
             if focus_cache.get("key") != key:
                 focus_cache["key"] = key
