@@ -140,13 +140,15 @@
   $("test").onclick = () => {
     const g = lastGames.find(x => x.state !== "pre") || lastGames[0];
     if (!g) { status(true, "Pick some games first, then test an alert"); return; }
-    if (g.sport === "football") {    // each tap plays the next football animation
-      const [anim, label] = [["touchdown", "TOUCHDOWN"], ["field_goal", "FIELD GOAL"], ["first_down", "1ST DOWN"]][testN++ % 3];
-      preview.alerts.push({ game: g, side: "home", team: g.home, label, anim, seconds: ANIM[anim] + (anim === "first_down" ? 0 : HOLD_SECONDS) });
-      return;
-    }
-    const label = { baseball: "RUN SCORES", basketball: "BUCKET" }[g.sport] || "GOAL";
-    preview.alerts.push({ game: g, side: "home", team: g.home, label });
+    // each tap plays the next animation for that sport, then "your team wins"
+    const list = {
+      football: [["touchdown", "TOUCHDOWN", 7], ["field_goal", "FIELD GOAL", 3], ["first_down", "1ST DOWN", 0]],
+      basketball: [["three_pointer", "3 POINTER", 3]],
+      baseball: [["home_run", "RUN SCORES", 2], ["run_scores", "RUN SCORES", 1]],
+      hockey: [["hockey_goal", "GOAL", 1]], soccer: [["soccer_goal", "GOAL", 1]],
+    }[g.sport] || [["hockey_goal", "GOAL", 1]];
+    const [anim, label, points] = [...list, ["win", "FINAL", 0]][testN++ % (list.length + 1)];
+    preview.alerts.push({ game: g, side: "home", team: g.home, label, anim, points, seconds: ANIM[anim] + (anim === "first_down" ? 0 : HOLD_SECONDS) });
   };
   $("full").onclick = () => { try { $("led").parentElement.requestFullscreen(); } catch (e) {} };
   const rs = $("reset");

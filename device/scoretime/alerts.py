@@ -53,8 +53,24 @@ def alert_sides(g: dict[str, Any], scope: str) -> set[str]:
     return both
 
 
-HOLD_SECONDS = 8.0            # after a football animation: hold the game card (not in game mode)
+HOLD_SECONDS = 8.0            # after an animation: hold the game card (not in game mode)
 FOOTBALL_ANIMS = {"TOUCHDOWN": "touchdown", "FIELD GOAL": "field_goal"}
+
+
+def anim_for(sport: str, label: str, g: dict[str, Any]) -> str | None:
+    """Which pixel animation a scoring play gets (None = the plain flash + banner)."""
+    if sport == "football":
+        return FOOTBALL_ANIMS.get(label)
+    if sport == "basketball":
+        return "three_pointer" if label == "3 POINTER" else None    # game mode only: baskets come fast
+    if sport == "hockey":
+        return "hockey_goal"
+    if sport == "soccer":
+        return "soccer_goal"
+    if sport == "baseball":
+        play = str((g.get("situation") or {}).get("last_play") or "").lower()
+        return "home_run" if "homer" in play or "home run" in play else "run_scores"
+    return None
 
 
 def _anim_seconds(name: str) -> float:
@@ -82,6 +98,20 @@ def first_down(g: dict[str, Any], before: tuple, scored: bool) -> bool:
     return down.lower().startswith("1st & 10") and bool(spot) and spot != was_spot
 
 
+def winner(g: dict[str, Any], before: tuple) -> str | None:
+    """The side of a team you follow that just won (the game went from live to final)."""
+    if g.get("state") != "post" or len(before) < 6 or before[5] != "in":
+        return None
+    a, h = _score(g["away"].get("score")), _score(g["home"].get("score"))
+    if a is None or h is None or a == h:
+        return None
+    side = "home" if h > a else "away"
+    mine = set(g.get("alert_teams") or [])
+    if "focus_team" in g:
+        mine.add(g["focus_team"])
+    return side if g[side]["id"] in mine else None
+
+
 def detect(prev: dict[str, tuple], games: list[dict[str, Any]],
            scope: str = DEFAULT_SCOPE) -> tuple[list[dict], dict[str, tuple]]:
     """Compare with the previous poll. Returns (alerts, new snapshot)."""
@@ -90,7 +120,7 @@ def detect(prev: dict[str, tuple], games: list[dict[str, Any]],
     alerts, snap = [], {}
     for g in games:
         a, h = _score(g["away"].get("score")), _score(g["home"].get("score"))
-        snap[g["id"]] = (a, h, *_situation(g))
+        snap[g["id"]] = (a, h, *_situation(g), g["state"])
         before = prev.get(g["id"])
         if before is None or g["state"] == "pre":
             continue
@@ -108,8 +138,8 @@ def detect(prev: dict[str, tuple], games: list[dict[str, Any]],
             label = (focus_label if focus else label_for)(g["sport"], now - was)
             if not label:
                 continue
-            alert = {"game": g, "side": side, "team": team, "label": label}
-            anim = FOOTBALL_ANIMS.get(label) if g["sport"] == "football" else None
+            alert = {"game": g, "side": side, "team": team, "label": label, "points": now - was}
+            anim = anim_for(g["sport"], label, g)
             if anim:
                 alert["anim"] = anim
                 # game mode skips the "hold the card" part: the game is already on screen
@@ -122,4 +152,8 @@ def detect(prev: dict[str, tuple], games: list[dict[str, Any]],
             side = "home" if g["home"]["id"] == g["focus_team"] else "away"
             alerts.append({"game": g, "side": side, "team": g[side], "label": "1ST DOWN",
                            "anim": "first_down", "seconds": _anim_seconds("first_down")})
+        side = winner(g, before)
+        if side:
+            alerts.append({"game": g, "side": side, "team": g[side], "label": "FINAL", "anim": "win",
+                           "seconds": _anim_seconds("win") + (0 if held else HOLD_SECONDS)})
     return alerts, snap
