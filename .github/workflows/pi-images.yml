@@ -4,6 +4,11 @@
 #   - Every run uploads both images as workflow artifacts (kept 30 days).
 #   - Pushing a tag like v1.0 also attaches them to a GitHub release.
 #   - Run it by hand from the Actions tab ("Pi images" > Run workflow).
+#
+# Branch pushes only build when something that goes into the image itself
+# changes (installers, systemd units, Python requirements, the image builder).
+# App code, the server and the web app reach boards through automatic updates,
+# so they don't need a new image.
 name: Pi images
 
 on:
@@ -16,9 +21,10 @@ on:
     tags: ["v*"]
     branches: ["claude/**"]
     paths:
-      - "device/**"
+      - "device/setup/**"
+      - "device/systemd/**"
+      - "device/requirements.txt"
       - "image/**"
-      - ".github/workflows/pi-images.yml"
 
 permissions:
   contents: write
