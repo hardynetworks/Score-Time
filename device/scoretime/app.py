@@ -653,10 +653,11 @@ def inject_test_alert(state: State) -> None:
     with state.lock:
         g = next((g for g in state.games if g["state"] != "pre"), state.games[0] if state.games else None)
         if g:
-            label = {"football": "TOUCHDOWN", "baseball": "RUN SCORES"}.get(g["sport"], "GOAL")
-            alert = {"game": g, "side": "home", "team": g["home"], "label": label}
-            if label == "TOUCHDOWN":
-                alert.update(anim="touchdown", seconds=anims.TOUCHDOWN_SECONDS + alerts_mod.HOLD_SECONDS)
+            label = {"football": "TOUCHDOWN", "baseball": "RUN SCORES", "basketball": "3 POINTER"}.get(g["sport"], "GOAL")
+            alert = {"game": g, "side": "home", "team": g["home"], "label": label, "points": 3 if label == "3 POINTER" else 1}
+            anim = alerts_mod.anim_for(g["sport"], label, g)
+            if anim:
+                alert.update(anim=anim, seconds=anims.ANIMATIONS[anim][1] + alerts_mod.HOLD_SECONDS)
             state.alert_queue.append(alert)
 
 
