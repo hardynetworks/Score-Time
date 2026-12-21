@@ -11,6 +11,7 @@ A data thread fetches games; the render loop scrolls them at a fixed FPS.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hashlib
 import json
 import re
@@ -195,6 +196,10 @@ class CloudSource:
         self.creds_path = Path(cfg["state_file"])
         self.creds = json.loads(self.creds_path.read_text()) if self.creds_path.exists() else None
         self.updater = updater_mod.Updater(self._post_status)
+        self.delay = DelayBuffer()
+        self._latest: dict | None = None      # newest feed from the server
+        self._shown: dict | None = None       # the (delayed) feed the board is showing
+        self._next_fetch = 0.0
 
     def _headers(self) -> dict:
         return {"X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]}
@@ -243,16 +248,92 @@ class CloudSource:
             link = (feed.get("link_base") or self.server + "/L/") + self.creds["claim_token"]
             self.state.update(mode="pair", pair_code=feed.get("pair_code", ""), link_url=link)
         else:
-            self.state.set_games(feed.get("games", []), settings=feed.get("settings", self.state.settings),
-                                 idle=feed.get("idle"), messages=self.state.take_messages(feed.get("messages") or []),
-                                 players=feed.get("players") or [], ticker=feed.get("ticker") or [], fantasy=feed.get("fantasy"))
             settings = feed.get("settings") or {}
+            shown = self.delay.push(feed, stream_delay(settings))
+            self._latest = feed
+            if shown is not None:
+                self._apply(shown, feed)
+            elif self._shown is not None:
+                # nothing new is due yet: keep the delayed scores, but settings and messages go live now
+                self._apply(self._shown, feed)
+            else:
+                self.state.update(settings=settings)     # first poll with a delay: logo stays up meanwhile
             try:
                 live = any(g.get("state") == "in" for g in feed.get("games", []))
                 self.updater.tick(settings, live, self._local_now(settings))
             except Exception as e:
                 log.warning("update check skipped: %s", e)
-        return float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
+        self._next_fetch = time.time() + float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
+        return self._wait()
+
+    def _apply(self, shown: dict, latest: dict) -> None:
+        """Scores and everything that comes with them (alerts, player stats, fantasy points, between-games
+        cards, market ticker) from the delayed feed; settings and messages from the latest one."""
+        self._shown = shown
+        self.state.set_games(shown.get("games", []), settings=latest.get("settings", self.state.settings),
+                             idle=shown.get("idle"), messages=self.state.take_messages(latest.get("messages") or []),
+                             players=shown.get("players") or [], ticker=shown.get("ticker") or [], fantasy=shown.get("fantasy"))
+
+    def _wait(self) -> float:
+        """Seconds until the next thing to do: fetch the feed, or show a delayed one."""
+        until = self._next_fetch - time.time()
+        due = self.delay.next_due()
+        if due is not None:
+            until = min(until, due - time.time())
+        return max(0.2, until)
+
+    def tick(self) -> float:
+        """Called by the data loop: fetch when it's time, otherwise show delayed scores that are due."""
+        if time.time() >= self._next_fetch or self._latest is None:
+            return self.poll()
+        shown = self.delay.due(stream_delay(self._latest.get("settings") or {}))
+        if shown is not None:
+            self._apply(shown, self._latest)
+        return self._wait()
+
+
+def stream_delay(settings: dict) -> float:
+    """"Stream delay" in the app: hold scores and alerts back so the board doesn't spoil a stream."""
+    v = settings.get("stream_delay")
+    if v is None:
+        v = DEFAULT_STREAM_DELAY
+    try:
+        return max(0.0, min(float(v), MAX_STREAM_DELAY))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+MAX_STREAM_DELAY = 120
+DEFAULT_STREAM_DELAY = 20     # TV streams usually run 15-30 s behind ESPN's live data
+
+
+class DelayBuffer:
+    """Keeps each poll's feed with the time it arrived and hands it out `delay` seconds later.
+    Everything game related (scores, alerts and animations, last play, win probability, player
+    stats, fantasy points) comes from it, so it all runs the same time behind."""
+
+    def __init__(self):
+        self._q: deque[tuple[float, Any]] = deque()
+        self._delay = 0.0
+
+    def push(self, item: Any, delay: float, now: float | None = None) -> Any:
+        now = time.time() if now is None else now
+        self._q.append((now, item))
+        return self.due(delay, now)
+
+    def due(self, delay: float, now: float | None = None) -> Any:
+        """The newest item at least `delay` old (dropping older ones), or None if none are due yet."""
+        now = time.time() if now is None else now
+        self._delay = delay
+        out = None
+        while self._q and now - self._q[0][0] >= delay - 0.05:
+            out = self._q.popleft()[1]
+        if len(self._q) > 400:                       # never grow without limit
+            self._q = deque(list(self._q)[-400:])
+        return out
+
+    def next_due(self) -> float | None:
+        return self._q[0][0] + self._delay if self._q else None
 
 
 class LocalSource:
@@ -293,7 +374,7 @@ def data_loop(source, state: State, stop: threading.Event):
     backoff = 5
     while not stop.is_set():
         try:
-            wait = source.poll()
+            wait = source.tick() if hasattr(source, "tick") else source.poll()
             backoff = 5
         except Exception as e:
             log.warning("poll failed: %s", e)

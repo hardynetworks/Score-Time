@@ -83,6 +83,39 @@
 
   function status(ok, msg) { $("dot").className = "dot " + (ok ? "ok" : "bad"); $("status").textContent = msg; }
 
+  // Stream delay: scores (and every alert and stat that comes with them) show this many seconds late,
+  // like on the Pi; settings and messages from the newest poll apply right away.
+  const delayQ = []; let latest = null, shownFeed = null;
+  const streamDelay = s => Math.max(0, Math.min(120, s.stream_delay ?? 20));
+  function showDue(polled) {
+    if (!latest) return;
+    const d = streamDelay(latest.settings || {}) * 1000; let due = null;
+    while (delayQ.length && Date.now() - delayQ[0][0] >= d - 50) due = delayQ.shift()[1];
+    if (due) shownFeed = due;
+    if (shownFeed && (due || polled)) show(shownFeed, latest, due !== null);
+    else if (!shownFeed) status(true, "Waiting out the stream delay");
+  }
+  setInterval(() => showDue(false), 1000);
+  function show(shown, feed, fresh) {
+        const s = feed.settings || {};
+        preview.speed = s.speed || 1; preview.pps = s.scroll_pps || 0; preview.logos = s.logos !== false; preview.show = gmShow(s); preview.bright = Math.max(.35, (s.brightness || 70) / 100);
+        const games = shown.games || [];
+        if (fresh) { const [found, next] = detectAlerts(snap, games, s.alert_scope); snap = next; lastGames = games;
+          if (s.alerts !== false) preview.alerts.push(...found.slice(0, 3)); }
+        const night = nightMode(s);
+        preview.blank = night === "blank";
+        if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
+        BOARD_TZ = s.timezone || undefined;
+        const idle = shown.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
+        const msgs = feed.messages || [], kept = msgs.filter(m => m.repeat);
+        msgs.filter(m => !m.repeat && !shownMsgs.has(m.id)).slice(0, 3).forEach(m => { shownMsgs.add(m.id); preview.alerts.push(msgAlert(m)); });
+        preview.tickerAlways = true;   // the server already applied the board's "between games" rule
+        if (games.length || idleOn || kept.length || (shown.players || []).length || (shown.ticker || []).length || shown.fantasy) preview.set(games, idle, kept, shown.players || [], shown.ticker || [], shown.fantasy || null); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
+        const live = games.filter(g => g.state === "in").length;
+        $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
+        const d = streamDelay(s); status(true, d ? `Live data, shown ${d} s late` : "Live data");
+  }
+
   async function poll() {
     let wait = 15;
     try {
@@ -106,23 +139,7 @@
         status(true, "Waiting to be paired"); $("count").textContent = "";
       } else {
         $("pairBox").classList.add("hidden"); $("pick").classList.remove("hidden");
-        const s = feed.settings || {};
-        preview.speed = s.speed || 1; preview.pps = s.scroll_pps || 0; preview.logos = s.logos !== false; preview.show = gmShow(s); preview.bright = Math.max(.35, (s.brightness || 70) / 100);
-        const games = feed.games || [];
-        const [found, next] = detectAlerts(snap, games, s.alert_scope); snap = next; lastGames = games;
-        if (s.alerts !== false) preview.alerts.push(...found.slice(0, 3));
-        const night = nightMode(s);
-        preview.blank = night === "blank";
-        if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
-        BOARD_TZ = s.timezone || undefined;
-        const idle = feed.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
-        const msgs = feed.messages || [], kept = msgs.filter(m => m.repeat);
-        msgs.filter(m => !m.repeat && !shownMsgs.has(m.id)).slice(0, 3).forEach(m => { shownMsgs.add(m.id); preview.alerts.push(msgAlert(m)); });
-        preview.tickerAlways = true;   // the server already applied the board's "between games" rule
-        if (games.length || idleOn || kept.length || (feed.players || []).length || (feed.ticker || []).length || feed.fantasy) preview.set(games, idle, kept, feed.players || [], feed.ticker || [], feed.fantasy || null); else preview.setStrip(messageBuf("NO GAMES SELECTED - OPEN THE APP", null));
-        const live = games.filter(g => g.state === "in").length;
-        $("count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${live ? `, ${live} live` : ""}`;
-        status(true, "Live data");
+        latest = feed; delayQ.push([Date.now(), feed]); showDue(true);
       }
     } catch (e) {
       if (e.status === 401) { creds = null; wait = 1; }
@@ -133,7 +150,8 @@
 
   setInterval(() => {
     if (lastOk && $("dot").classList.contains("ok") && $("status").textContent.startsWith("Live data"))
-      $("status").textContent = `Live data, updated ${Math.round((Date.now() - lastOk) / 1000)}s ago`;
+      $("status").textContent = `Live data, updated ${Math.round((Date.now() - lastOk) / 1000)}s ago` +
+        (latest && streamDelay(latest.settings || {}) ? `, shown ${streamDelay(latest.settings || {})} s late` : "");
   }, 1000);
 
   let testN = 0;

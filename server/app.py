@@ -728,6 +728,7 @@ class SettingsIn(BaseModel):
     rotate: int | None = Field(default=None, ge=0, le=180, multiple_of=180)  # 180 = board mounted upside down
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
+    stream_delay: int | None = Field(default=None, ge=0, le=120)  # hold scores back so they don't spoil a stream
     alert_scope: str | None = Field(default=None, pattern=r"^(all|games|mine)$")  # whose scores flash
     logos: bool | None = None
     gm_play: bool | None = None        # game mode: last play ticker
@@ -749,7 +750,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
     with db() as c:
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
-        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "logos", "gm_play", "gm_stats", "gm_winprob",
+        for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob",
                   "idle_next", "idle_standings", "idle_weather", "auto_update"):
             v = getattr(body, k)
             if v is not None:
