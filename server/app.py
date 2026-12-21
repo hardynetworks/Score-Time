@@ -728,7 +728,7 @@ class SettingsIn(BaseModel):
     rotate: int | None = Field(default=None, ge=0, le=180, multiple_of=180)  # 180 = board mounted upside down
     timezone: str | None = Field(default=None, max_length=64)
     alerts: bool | None = None
-    stream_delay: int | None = Field(default=None, ge=0, le=120)  # hold scores back so they don't spoil a stream
+    stream_delay: int | None = Field(default=None, ge=0, le=240)  # hold scores back so they don't spoil a stream
     alert_scope: str | None = Field(default=None, pattern=r"^(all|games|mine)$")  # whose scores flash
     logos: bool | None = None
     gm_play: bool | None = None        # game mode: last play ticker

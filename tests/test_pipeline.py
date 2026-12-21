@@ -183,6 +183,10 @@ def test_settings_alerts_and_night_validation():
     assert r["settings"]["alerts"] is False and r["settings"]["night"]["mode"] == "blank"
     s = c.get("/api/device/feed", headers=h).json()["settings"]
     assert s["night"]["end"] == "06:15"
+    # stream delay: 0 to 240 seconds
+    assert c.put(url, json={"stream_delay": 241}).status_code == 422
+    assert c.put(url, json={"stream_delay": 240}).json()["settings"]["stream_delay"] == 240
+    assert c.put(url, json={"stream_delay": 0}).json()["settings"]["stream_delay"] == 0
 
 
 def _fake_logo_png() -> bytes:
@@ -1105,7 +1109,8 @@ def test_stream_delay_holds_scores_back(monkeypatch):
     assert buf.push(["c"], 0, now=130) == ["c"]               # delay off: live
     assert dev_app.stream_delay({}) == dev_app.DEFAULT_STREAM_DELAY
     assert dev_app.stream_delay({"stream_delay": 0}) == 0
-    assert dev_app.stream_delay({"stream_delay": 999}) == dev_app.MAX_STREAM_DELAY
+    assert dev_app.stream_delay({"stream_delay": 999}) == dev_app.MAX_STREAM_DELAY == 240
+    assert dev_app.DEFAULT_STREAM_DELAY == 15
 
     # the whole device flow: scores (and so alerts) arrive late, settings arrive right away
     clock = [1000.0]

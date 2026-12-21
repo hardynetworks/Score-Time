@@ -86,7 +86,7 @@
   // Stream delay: scores (and every alert and stat that comes with them) show this many seconds late,
   // like on the Pi; settings and messages from the newest poll apply right away.
   const delayQ = []; let latest = null, shownFeed = null;
-  const streamDelay = s => Math.max(0, Math.min(120, s.stream_delay ?? 20));
+  const streamDelay = s => Math.max(0, Math.min(240, s.stream_delay ?? 15));
   function showDue(polled) {
     if (!latest) return;
     const d = streamDelay(latest.settings || {}) * 1000; let due = null;

@@ -303,8 +303,8 @@ def stream_delay(settings: dict) -> float:
         return 0.0
 
 
-MAX_STREAM_DELAY = 120
-DEFAULT_STREAM_DELAY = 20     # TV streams usually run 15-30 s behind ESPN's live data
+MAX_STREAM_DELAY = 240
+DEFAULT_STREAM_DELAY = 15     # TV streams usually run 15-30 s behind ESPN's live data
 
 
 class DelayBuffer:
