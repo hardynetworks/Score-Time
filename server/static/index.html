@@ -291,7 +291,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -812,6 +812,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
       <div><strong>Between games</strong><div class="muted">What the board adds when none of your games are live.</div></div>
       ${[["idle_next", "Next game countdown", "Your teams' next games, with logos and how long until they start."],
          ["idle_standings", "Standings", "Your teams' division or table, with records and games back or points."],
+         ["idle_playoffs", "Playoff picture", "Your team's playoff race with the cut line, then the full bracket once the playoffs start (NFL, NBA, WNBA, NHL, MLB, MLS, college football playoff)."],
          ["idle_weather", "Clock and weather", "The time and date, plus local weather if you set a location below."]].map(([k, l, d]) =>
         `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
           <span class="switch"><input type="checkbox" data-idle="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}

@@ -349,7 +349,7 @@ def idle_for(sel: dict[str, Any], settings: dict[str, Any], games: list[dict] | 
     if f.get("team_id") and f.get("league") in espn.LEAGUES:
         followed.append((f["league"], str(f["team_id"])))
     followed = list(dict.fromkeys(followed))[:8]
-    out: dict[str, Any] = {"next": [], "standings": [], "weather": None,
+    out: dict[str, Any] = {"next": [], "standings": [], "playoffs": [], "weather": None,
                            "clock": settings.get("idle_weather", True) is not False}
     shown = {g["id"] for g in games or []}
     if settings.get("idle_next", True) is not False and not DEMO:
@@ -371,6 +371,23 @@ def idle_for(sel: dict[str, Any], settings: dict[str, Any], games: list[dict] | 
             if g and all((lg, g["name"]) != (x["league"], x["name"]) for x in out["standings"]):
                 out["standings"].append({**g, "league": lg, "league_label": espn.LEAGUES[lg]["label"]})
         out["standings"] = out["standings"][:4]
+    if settings.get("idle_playoffs", True) is not False and not DEMO:
+        # your team's playoff race; once the playoffs start, the league's bracket (also for
+        # leagues you follow as "all games")
+        wanted = followed + [(lg, None) for lg, v in (sel.get("leagues") or {}).items()
+                             if lg in espn.PLAYOFFS and v.get("mode") == "all"]
+        for lg, t in wanted:
+            try:
+                p = cache.playoffs(lg, t)
+            except Exception:
+                p = None
+            if not p:
+                continue
+            key = (lg, p.get("name", "bracket"))
+            if any(key == (x["league"], x.get("name", "bracket")) for x in out["playoffs"]):
+                continue
+            out["playoffs"].append({**p, "league": lg, "league_label": espn.LEAGUES[lg]["label"]})
+        out["playoffs"] = out["playoffs"][:3]
     w = settings.get("weather") or {}
     if settings.get("idle_weather", True) is not False and w.get("lat") is not None:
         cur = weather.current(float(w["lat"]), float(w["lon"]), w.get("units", "F"))
@@ -736,6 +753,7 @@ class SettingsIn(BaseModel):
     gm_winprob: bool | None = None     # game mode: win probability bar
     idle_next: bool | None = None      # between games: next game countdown
     idle_standings: bool | None = None # between games: standings
+    idle_playoffs: bool | None = None  # between games: playoff picture race / bracket
     idle_weather: bool | None = None   # between games: clock and weather
     weather: WeatherIn | None = None
     ticker: TickerIn | None = None
@@ -751,7 +769,7 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
         row = _own_device(c, uid, device_id)
         s = json.loads(row["settings"])
         for k in ("brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob",
-                  "idle_next", "idle_standings", "idle_weather", "auto_update"):
+                  "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "auto_update"):
             v = getattr(body, k)
             if v is not None:
                 s[k] = v

@@ -106,7 +106,7 @@
         preview.blank = night === "blank";
         if (night === "dim") preview.bright = Math.max(.15, ((s.night || {}).brightness || 15) / 100);
         BOARD_TZ = s.timezone || undefined;
-        const idle = shown.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.weather || idle.clock);
+        const idle = shown.idle || null, idleOn = idle && (idle.next?.length || idle.standings?.length || idle.playoffs?.length || idle.weather || idle.clock);
         const msgs = feed.messages || [], kept = msgs.filter(m => m.repeat);
         msgs.filter(m => !m.repeat && !shownMsgs.has(m.id)).slice(0, 3).forEach(m => { shownMsgs.add(m.id); preview.alerts.push(msgAlert(m)); });
         preview.tickerAlways = true;   // the server already applied the board's "between games" rule
