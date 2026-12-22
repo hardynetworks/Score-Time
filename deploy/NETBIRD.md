@@ -52,7 +52,7 @@ NetBird says to point a custom domain at the proxy with a **CNAME** to your prox
 ```bash
 curl https://score.hardynetworks.net/healthz        # {"ok":true,"demo":false}
 ```
-Open `https://score.hardynetworks.net` on your phone, then tap Share > Add to Home Screen so it opens like an app.
+Open `https://score.hardynetworks.net` on your phone. The site offers to install itself as an app (on iPhone it shows the Share > Add to Home Screen steps).
 
 ## Backups
 

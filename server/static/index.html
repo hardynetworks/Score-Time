@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d0f12">
 <title>Score Time</title>
+<link rel="manifest" href="/static/app.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Score Time">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="claude:search" content="Phone web app for a DIY LED sports scoreboard. Pick leagues, favorite teams and individual live games to show on a 192x32 LED display, with a live scrolling LED preview. Dark mobile UI with pairing-code setup and brightness and scroll-speed settings.">
 <style>
   :root {
@@ -98,6 +103,13 @@
   .demo-banner { font-size: 12px; text-align: center; padding: 6px; background: #2b2410; color: var(--warn); }
   .swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; }
   .swatch.on { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .install { position: fixed; z-index: 10; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); max-width: 496px; margin: 0 auto;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.55); }
+  .install img { width: 44px; height: 44px; border-radius: 10px; flex: none; }
+  .install .row { gap: 8px; }
+  .install .btn { width: auto; flex: none; padding: 9px 12px; font-size: 14px; }
+  .install .icon-btn { width: 32px; background: none; color: var(--muted); }
+  .install .step::before { background: var(--line); }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -109,6 +121,15 @@
   <h1 id="title">Score Time</h1>
 </header>
 <main id="view"></main>
+<div class="install hidden" id="install" role="region" aria-label="Install the app">
+  <div class="row">
+    <img src="/static/icons/icon-192.png" alt="">
+    <div style="flex:1"><strong>Install Score Time</strong><div class="muted">Opens from your home screen</div></div>
+    <button class="btn" id="installYes" type="button">Install</button>
+    <button class="icon-btn" id="installNo" type="button" aria-label="Not now">&#10005;</button>
+  </div>
+  <div class="steps hidden" id="installSteps" style="margin-top:14px"></div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script src="/static/led.js"></script>
@@ -311,8 +332,66 @@ document.getElementById("backBtn").onclick = () => history.back();
 window.addEventListener("hashchange", route);
 function go(h) { location.hash = h; }
 
+// ----------------------------------------------- install as an app ---
+// Android browsers hand us a prompt to show (Chrome does so after about 30 s on the site).
+// iPhone and iPad have no such prompt, so there we show the steps instead.
+const UA = navigator.userAgent;
+const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/.test(UA);
+const INSTALLED = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const INSTALL_SNOOZE = 30 * 86400e3;   // "Not now" keeps the offer away for 30 days
+const INSTALL_STEPS = IS_IOS && /Safari\//.test(UA)   // browsers inside other apps have no "Safari/" and can't install
+  ? ["Tap <strong>Share</strong>. On newer iPhones it's under the <strong>•••</strong> button next to the address.",
+     "Scroll down and tap <strong>Add to Home Screen</strong>.", "Tap <strong>Add</strong>."]
+  : IS_ANDROID && /Firefox\//.test(UA)
+    ? ["Open the browser menu (<strong>⋮</strong>).", "Tap <strong>Install</strong> or <strong>Add to Home screen</strong>."] : null;
+let installPrompt = null, installAsked = false;
+const canInstall = () => !DEMO && !INSTALLED && !!(installPrompt || INSTALL_STEPS);
+function installSnoozed() { try { return Date.now() - (+localStorage.getItem("st_install_no") || 0) < INSTALL_SNOOZE; } catch (e) { return false; } }
+function updateInstall() {
+  // only on the login and home screens, and never while a board is being linked
+  const h = location.hash.slice(1), quiet = !!ss.get("st_link") || (ME ? h !== "" : false);
+  const show = canInstall() && !quiet && (installAsked || !installSnoozed());
+  document.getElementById("install").classList.toggle("hidden", !show);
+  document.getElementById("installYes").textContent = installPrompt ? "Install" : "Show how";
+  padForInstall();
+  const link = document.getElementById("installLink");
+  if (link) link.classList.toggle("hidden", !canInstall() || show);
+}
+// room to scroll the page out from under the card
+function padForInstall() { const n = document.getElementById("install").offsetHeight; document.body.style.paddingBottom = n ? n + 40 + "px" : ""; }
+function hideInstall(snooze) {
+  installAsked = false;
+  if (snooze) try { localStorage.setItem("st_install_no", Date.now()); } catch (e) {}
+  document.getElementById("installSteps").classList.add("hidden");
+  document.getElementById("installYes").classList.remove("hidden");
+  updateInstall();
+}
+async function startInstall() {
+  if (installPrompt) {
+    const p = installPrompt; installPrompt = null;   // a prompt can only be shown once
+    p.prompt();
+    const { outcome } = await p.userChoice;
+    return hideInstall(outcome !== "accepted");
+  }
+  installAsked = true; updateInstall();
+  const steps = document.getElementById("installSteps");
+  steps.innerHTML = INSTALL_STEPS.map(t => `<div class="step"><div>${t}</div></div>`).join("");
+  steps.classList.remove("hidden");
+  document.getElementById("installYes").classList.add("hidden");
+  padForInstall();
+}
+document.getElementById("installYes").onclick = startInstall;
+document.getElementById("installNo").onclick = () => hideInstall(true);
+window.addEventListener("beforeinstallprompt", e => {
+  if (!IS_ANDROID) return;   // computers keep the browser's own install button
+  e.preventDefault(); installPrompt = e; updateInstall();
+});
+window.addEventListener("appinstalled", () => { installPrompt = null; hideInstall(false); toast("Score Time is installed"); });
+
 async function route() {
   cleanup();
+  updateInstall();
   const h = location.hash.slice(1);
   try {
     if (!DEMO && !ME) return authView(h === "signup" ? "signup" : "login");
@@ -394,7 +473,9 @@ async function homeView() {
     <button class="btn" onclick="go('add')">+ Add a display</button>
     <p class="muted" style="text-align:center">Scores update about every 15 seconds during live games.<br>
       ${ME ? `Signed in as ${esc(ME.email)} · <button id="logout" style="color:var(--accent);padding:0">Log out</button><br>` : ""}
-      No board yet? Open the <a href="/demo" target="_blank" rel="noopener" style="color:var(--accent)">virtual board</a> on a computer and add it here.</p>`;
+      No board yet? Open the <a href="/demo" target="_blank" rel="noopener" style="color:var(--accent)">virtual board</a> on a computer and add it here.
+      <button id="installLink" class="hidden" style="color:var(--accent);padding:6px 0 0;display:block;margin:0 auto">Install Score Time on this phone</button></p>`;
+  document.getElementById("installLink").onclick = startInstall; updateInstall();
   $view.querySelectorAll("[data-dev]").forEach(el => el.onclick = () => go("d/" + el.dataset.dev));
   const lo = document.getElementById("logout");
   if (lo) lo.onclick = async () => { await api("POST", "/api/auth/logout"); ME = null; route(); };

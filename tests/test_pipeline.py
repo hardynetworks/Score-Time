@@ -109,6 +109,25 @@ def test_login_and_qr_link():
                       json={"claim_hash": hashlib.sha256(b"NEWTOKEN1234").hexdigest()}).status_code == 200
 
 
+def test_web_app_is_installable():
+    import re
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    import io
+    import app as server
+    c = TestClient(server.app)
+    page = c.get("/").text
+    r = c.get(re.search(r'rel="manifest" href="([^"]+)"', page).group(1))
+    assert r.status_code == 200 and "json" in r.headers["content-type"]
+    m = r.json()
+    assert m["name"] and m["start_url"] == "/" and m["display"] == "standalone"
+    assert {"192x192", "512x512"} <= {i["sizes"] for i in m["icons"]}   # what Chrome requires
+    for i in m["icons"]:
+        size = Image.open(io.BytesIO(c.get(i["src"]).content)).size
+        assert "%dx%d" % size == i["sizes"]
+    assert c.get(re.search(r'rel="apple-touch-icon" href="([^"]+)"', page).group(1)).status_code == 200
+
+
 def test_pair_screen_shows_code_and_site():
     img = render.pair_screen("https://score.hardynetworks.net/L/K7QAP4XM9TRW", "4A7M49")
     assert img.size == (192, 32)
