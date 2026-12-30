@@ -40,6 +40,11 @@ type reply struct {
 
 var errUnlinked = errors.New("not linked")
 
+// Updates go out every 5 seconds, which is also when many servers hang up an idle connection.
+// Letting go of it first avoids sending into a connection that is just closing.
+var client = &http.Client{Timeout: 10 * time.Second,
+	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: 3 * time.Second}}
+
 func call(server, path, token string, body any) (reply, error) {
 	var out reply
 	b, _ := json.Marshal(body)
@@ -51,7 +56,7 @@ func call(server, path, token string, body any) (reply, error) {
 	if token != "" {
 		req.Header.Set("X-Golf-Token", token)
 	}
-	res, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return out, err
 	}

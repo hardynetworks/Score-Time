@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -107,6 +108,9 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, logf func(stri
 			}
 			if err == nil {
 				var h HUD
+				if !slices.Contains(r.Screens(), where) { // unplugged, or the game changed the resolution
+					where = image.Rectangle{}
+				}
 				if !where.Empty() {
 					h, err = readHUD(r, where)
 				}
