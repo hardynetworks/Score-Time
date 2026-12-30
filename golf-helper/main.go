@@ -1,7 +1,7 @@
-// Score Time golf helper: runs on the simulator PC, between the launch monitor's software and
-// the simulator, and sends each shot and the yards to the pin to your Score Time board.
+// Score Time golf helper: runs on the simulator PC and sends each shot and the yards to the pin to your Score Time board.
 //
-//	launch monitor software --:9921--> this helper --:999 or :9210--> Infinite Tees or Muni Golf
+//	Infinite Tees: launch monitor software --:9921--> this helper --:999--> Infinite Tees
+//	Muni Golf:     reads the numbers Muni shows on the screen (hud.go, screen.go)
 package main
 
 import (
@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version       = "1.0"
+	version       = "1.1"
 	defaultServer = "https://score.hardynetworks.net" // set by server/Dockerfile
 )
 
@@ -150,13 +150,26 @@ func main() {
 		defer mu.Unlock()
 		return simTarget(sim, port, *listen, infiniteTeesIni())
 	}
+	isMuni := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return sim == SimMuni
+	}
 	wake := make(chan struct{}, 1)
-	track := NewTracker(func() {
+	changed := func() {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
-	})
+	}
+	track := NewTracker(changed) // shots passing through to Infinite Tees
+	screen := NewWatcher(NewTracker(changed), logf)
+	state := func() State {
+		if isMuni() {
+			return screen.State()
+		}
+		return track.State()
+	}
 
 	first := make(chan struct{})
 	unlinked := make(chan struct{})
@@ -164,7 +177,7 @@ func main() {
 		var once sync.Once
 		down := false
 		for {
-			r, err := call(cfg.Server, "/api/golf/state", cfg.Token, track.State())
+			r, err := call(cfg.Server, "/api/golf/state", cfg.Token, state())
 			switch {
 			case errors.Is(err, errUnlinked):
 				close(unlinked)
@@ -202,13 +215,18 @@ func main() {
 	relay := &Relay{Listen: *listen, Target: target, Track: track, Log: logf}
 	errc := make(chan error, 1)
 	go func() { errc <- relay.Run(ctx) }()
+	go watchScreen(ctx, isMuni, screen, logf)
 	name, _, problem := target()
-	if problem != "" {
+	if isMuni() {
+		logf("Set up for Muni Golf. Keep Muni in view: the numbers are read off the screen, on this PC only.")
+	} else if problem != "" {
 		logf("%s", problem)
 	} else {
 		logf("Set up for %s.", name)
 	}
-	logf("Waiting for your launch monitor's software to connect to %s.", *listen)
+	if !isMuni() {
+		logf("Waiting for your launch monitor's software to connect to %s.", *listen)
+	}
 	logf("Keep this window open while you play.")
 	select {
 	case <-ctx.Done():
