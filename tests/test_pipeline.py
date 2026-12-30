@@ -1351,3 +1351,135 @@ def test_countdown_setting_and_feed(monkeypatch):
     r = c.put(f"/api/me/devices/{d['id']}/settings", json={"countdown": False}).json()
     assert r["settings"]["countdown"] is False
     assert c.get("/api/device/feed", headers=h).json()["countdown"] is None
+
+
+# --------------------------------------------------------------------------- #
+# Golf simulator mode
+# --------------------------------------------------------------------------- #
+def _golf_shot(**kw):
+    return {"n": 1, "at": 1000, "club": "DR", "carry": 264, "total": 287, "speed": 158, "offline": 6,
+            "putt": False, "from": 412, **kw}
+
+
+def test_golf_link_and_feed(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as server
+    phone, pc, board = (TestClient(server.app) for _ in range(3))
+    phone.post("/api/auth/signup", json={"email": "golf@example.com", "password": "goteam1234"})
+    dev = board.post("/api/device/register", json={"hardware_id": "pi-golf"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = board.get("/api/device/feed", headers=h).json()["pair_code"]
+    did = phone.post("/api/me/devices/claim", json={"code": code}).json()["id"]
+    golf = lambda: board.get("/api/device/golf", headers=h).json()["golf"]
+
+    assert pc.get("/api/me/golf").status_code == 401
+    assert phone.get("/api/me/golf").json()["linked"] is False
+    assert phone.put("/api/me/golf", json={"sim": "gspro"}).status_code == 422
+    assert phone.put("/api/me/golf", json={"sim": "infinite_tees"}).json()["sim"] == "infinite_tees"
+    link = phone.post("/api/me/golf/code").json()["code"]
+    assert pc.post("/api/golf/link", json={"code": "WRONGONE"}).status_code == 404
+    t = {"X-Golf-Token": pc.post("/api/golf/link", json={"code": link.lower()}).json()["token"]}
+    assert pc.post("/api/golf/link", json={"code": link}).status_code == 404        # one use only
+    assert pc.post("/api/golf/state", json={}, headers={"X-Golf-Token": "nope"}).status_code == 401
+
+    # helper running but no simulator yet: scores stay up, and the board checks back sooner
+    assert pc.post("/api/golf/state", json={"monitor": True}, headers=t).json() == {"sim": "infinite_tees", "port": 0}
+    feed = board.get("/api/device/feed", headers=h).json()
+    assert feed["golf"] is None and feed["poll_seconds"] <= 5
+    st = {"monitor": True, "sim": True, "club": "DR", "to_pin": 412, "hole_yds": 412, "stroke": 1}
+    pc.post("/api/golf/state", json=st, headers=t)
+    assert golf()["to_pin"] == 412 and golf()["shot"] is None and golf()["layout"] == "split"
+    st.update(pin_wait=True, stroke=2, last_shot=_golf_shot())
+    pc.post("/api/golf/state", json=st, headers=t)
+    g = board.get("/api/device/feed", headers=h).json()["golf"]
+    assert g["shot"]["total"] == 287 and g["shot"]["from"] == 412 and g["shot"]["age"] < 2 and g["pin_wait"]
+    assert phone.get("/api/me/golf").json()["helper"]["sim"] is True
+    # the same report again doesn't restart the shot
+    pc.post("/api/golf/state", json=st, headers=t)
+    assert golf()["shot"]["id"] == g["shot"]["id"] and golf()["shot"]["age"] >= g["shot"]["age"]
+
+    phone.put(f"/api/me/devices/{did}/settings", json={"golf": {"show": True, "layout": "map"}})
+    assert golf()["layout"] == "map"
+    phone.put(f"/api/me/devices/{did}/settings", json={"golf": {"show": False, "layout": "map"}})
+    assert golf() is None
+    phone.put(f"/api/me/devices/{did}/settings", json={"golf": {"show": True, "layout": "split"}})
+    real = time.time
+    monkeypatch.setattr(server.time, "time", lambda: real() + server.GOLF_HELPER_SECONDS + 1)
+    assert golf() is None                                                            # helper closed
+    pc.post("/api/golf/state", json=st, headers=t)
+    assert golf()
+    monkeypatch.setattr(server.time, "time", lambda: real() + server.GOLF_IDLE_SECONDS + 60)
+    pc.post("/api/golf/state", json=st, headers=t)
+    assert golf() is None                                                            # left running, nobody playing
+    monkeypatch.undo()
+    phone.delete("/api/me/golf/link")
+    assert pc.post("/api/golf/state", json=st, headers=t).status_code == 401
+    # after a server restart the last shot on record isn't news
+    server._golf_live.clear()
+
+
+def test_golf_download(monkeypatch, tmp_path):
+    from pathlib import Path
+    from fastapi.testclient import TestClient
+    import app as server
+    c = TestClient(server.app)
+    monkeypatch.setattr(server, "GOLF_HELPER", tmp_path / "g.exe")
+    assert c.get("/download/ScoreTimeGolf.exe").status_code == 404
+    Path(tmp_path / "g.exe").write_bytes(b"MZ")
+    assert c.get("/download/ScoreTimeGolf.exe").content == b"MZ"
+
+
+GOLF_STATES = [
+    {"club": "DR", "to_pin": 412, "hole_yds": 412, "stroke": 1, "pin_wait": False, "shot": None},
+    {"club": "I9", "to_pin": 125, "hole_yds": 412, "stroke": 2, "pin_wait": False, "shot": _golf_shot(id="a", age=0)},
+    {"club": "I9", "to_pin": 125, "hole_yds": 412, "stroke": 3, "pin_wait": True,
+     "shot": _golf_shot(id="b", age=0, club="I9", carry=30.4, total=33.5, offline=-2.4, **{"from": 125})},
+    {"club": "PT", "to_pin": 4.7, "hole_yds": 412, "stroke": 3, "pin_wait": False,
+     "shot": _golf_shot(id="c", age=0, club="PT", carry=5, total=5, speed=5.2, putt=True, **{"from": 4.7})},
+    {"club": "", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False, "shot": None},
+    {"club": "W3", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False,
+     "shot": _golf_shot(id="d", age=0, club="W3", offline=0.2, **{"from": 0})},
+    {"club": "PT", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False,
+     "shot": _golf_shot(id="e", age=0, club="PT", carry=0, total=0, speed=0.4, putt=True, **{"from": 0})},
+]
+
+
+def test_golf_screens_match_browser():
+    """Every golf screen draws, and the browser draws the same pixels as the board."""
+    import base64
+    import shutil
+    import subprocess
+    from scoretime import golf
+    cases = [(dict(g, layout=lay), t, now) for g in GOLF_STATES for lay in ("split", "map", "both")
+             for t in (None, 0, 0.7, 1.9, 2.75, 3.0, 4.5) for now in (3, 11)]
+    imgs = [golf.screen(g, t, now) for g, t, now in cases]
+    assert all(i.size == (192, 32) and i.getbbox() for i in imgs)
+    node = shutil.which("node")
+    if not node:
+        return
+    js = os.path.join(ROOT, "server", "static", "led.js")
+    code = ("const vm=require('vm'),fs=require('fs');vm.runInThisContext(fs.readFileSync(%s,'utf8'));"
+            "const c=JSON.parse(fs.readFileSync(0,'utf8'));vm.runInThisContext('globalThis.G=golfBuf');"
+            "console.log(JSON.stringify(c.map(([g,t,n])=>Buffer.from(G(g,t,n).px).toString('base64'))))" % json.dumps(js))
+    out = subprocess.run([node, "-e", code], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout
+    for (g, t, now), img, px in zip(cases, imgs, json.loads(out)):
+        assert base64.b64decode(px) == img.tobytes(), (g, t, now)
+
+
+def test_golf_on_the_board(tmp_path):
+    from PIL import ImageChops
+    from scoretime import app as dev, golf
+    cfg = dev.load_config(None)
+    cfg.update(splash=False, state_file=str(tmp_path / "d.json"), wifi_state_file=str(tmp_path / "w"))
+    state = dev.State()
+    frame = dev.build_frame_source(state, cfg, 192)
+    state.set_games(_games("nfl"), settings={"timezone": "UTC"})
+    g = dict(GOLF_STATES[1], layout="split")
+    same = lambda a, b: ImageChops.difference(a, b).getbbox() is None
+    state.set_golf(g)
+    assert not same(frame(), golf.screen(g, None, 0))         # the shot animation plays first
+    old = dict(g, shot=dict(g["shot"], id="z", age=99))
+    state.set_golf(old)
+    assert same(frame(), golf.screen(old, None, 0))           # an old shot doesn't replay
+    state.golf_at -= dev.GOLF_STALE_SECONDS + 1               # lost the server: back to scores
+    assert not same(frame(), golf.screen(old, None, 0))

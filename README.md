@@ -54,6 +54,7 @@ Leave out `SCORETIME_DEMO=1` (and use `--source espn` on the device) for real li
 - **Favorite players.** At the bottom of the Teams tab, pick up to 6 players from any team. The board adds a card with each player's stat line (passing/rushing/receiving, points/rebounds/assists, goals/assists/shots, hits/RBI or innings/strikeouts, saves). It updates live during their game, and otherwise shows their last game.
 - **Market ticker.** In Settings, search for stocks, ETFs, indexes or coins (up to 12) and choose whether they show between games or always. Each shows its price and today's change in green or red. Crypto prices come from CoinGecko's free keyless API (attribution shown in the app); stock quotes come from Yahoo Finance's unofficial chart endpoint and may be delayed. Both are fetched once per 2 minutes on the server for every board.
 - **Fantasy football (Sleeper).** At the bottom of the Teams tab, enter your Sleeper username, pick your league and your team. The board shows this week's matchup (or the whole league) with live points, your team in gold, and green for whoever is ahead. It uses Sleeper's free public API (no login); ESPN and Yahoo fantasy need a login, so they aren't supported.
+- **Golf simulator mode.** While you play Infinite Tees or Muni Golf, the board shows the yards to the pin and how far you hit it. Each shot flies across the board with the yards counting up. Pick the simulator and the screen (split, hole map, or taking turns) in Settings under "Golf simulator", which also has the setup steps. See [Golf simulator helper](#golf-simulator-helper).
 - **Night schedule.** Pick a time window in Settings to dim the board or turn the screen off. Windows can cross midnight and use the board's time zone.
 
 ## How setup works for an end user
@@ -168,6 +169,23 @@ curl -fsSL https://raw.githubusercontent.com/hardynetworks/Score-Time/main/deplo
 ```
 
 Run it again to update, or add `--reconfigure` (`... | sudo bash -s -- --reconfigure`) to change the port. To test a branch before it's merged, put `SCORETIME_BRANCH=<branch>` after `sudo` and use that branch in the URL. A virtual LED board for testing without a Pi is at `/demo`. For other setups, `deploy/Caddyfile` and `deploy/nginx-scoretime.conf` are samples for a classic reverse proxy.
+
+## Golf simulator helper
+
+`golf-helper/` is a small Windows program (Go, no dependencies) for the simulator PC. It sits between the launch monitor's software and the simulator and passes everything on unchanged, both ways:
+
+```
+launch monitor -> rela (or other GSPro Open Connect software) -> helper :9921 -> Infinite Tees :999 or Muni Golf :9210
+                                                                   `-> Score Time server -> your boards
+```
+
+- `server/Dockerfile` builds it, and the app offers it at `/download/ScoreTimeGolf.exe`. It links to an account with a one-time code and gets a token that can only send golf data.
+- **Yards to the pin** come from the simulator's replies (`Player.DistanceToTarget` in the Code 201 message), read as yards. The published Open Connect format doesn't include that field. Infinite Tees has been seen sending it; Muni Golf is unconfirmed. Without it the board shows the shots only.
+- **Shot distance** is the launch monitor's carry when it sends one, otherwise a ball-flight estimate. Roll is always an estimate, so the total can differ from the simulator's by some yards.
+- Hole number and par aren't in the protocol. The shot count starts over when the distance jumps to a new hole.
+- A launch monitor connected directly inside the simulator (Muni's own Bluetooth connection) bypasses the helper.
+- `ScoreTimeGolf.exe -relink` links it to another account; `-listen` changes the port.
+- Tests: `cd golf-helper && go test ./...`
 
 ### Known gaps in this starter (next steps)
 

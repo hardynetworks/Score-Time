@@ -36,6 +36,7 @@ from PIL import Image
 from . import anims
 from . import alerts as alerts_mod
 from . import countdown as countdown_mod
+from . import golf as golf_mod
 from . import render
 from . import splash
 from . import tuning
@@ -135,6 +136,8 @@ class State:
         self.ticker: list[dict] = []     # stock / crypto quotes
         self.fantasy: dict | None = None # Sleeper league matchups
         self.countdown: dict | None = None  # game day countdown: next game of a team you follow
+        self.golf: dict | None = None       # golf simulator: yards to the pin and the last shot, while playing
+        self.golf_at = 0.0                  # when we last heard, so a lost connection doesn't freeze the screen
         self.test_countdown: dict | None = None  # --test-countdown: wins over the server's
         self._kicked_off: set[str] = set()  # games whose kickoff animation already played
         self.color_test_until = 0.0      # show the color test pattern after the color order changes
@@ -172,6 +175,11 @@ class State:
             self._settings_seen = True
         self.update(mode="games", games=games, **kw)
 
+    def set_golf(self, golf: dict | None) -> None:
+        """Not part of `version`: golf draws every frame and never rebuilds the scores."""
+        with self.lock:
+            self.golf, self.golf_at = golf, time.time()
+
     def update(self, **kw):
         with self.lock:
             changed = False
@@ -204,6 +212,7 @@ class CloudSource:
         self._latest: dict | None = None      # newest feed from the server
         self._shown: dict | None = None       # the (delayed) feed the board is showing
         self._next_fetch = 0.0
+        self.golf_on = threading.Event()      # somebody is playing: golf_loop asks every second
 
     def _headers(self) -> dict:
         return {"X-Device-Id": self.creds["device_id"], "X-Device-Secret": self.creds["device_secret"]}
@@ -255,6 +264,7 @@ class CloudSource:
             settings = feed.get("settings") or {}
             shown = self.delay.push(feed, stream_delay(settings))
             self._latest = feed
+            self._golf(feed.get("golf"))
             if shown is not None:
                 self._apply(shown, feed)
             elif self._shown is not None:
@@ -269,6 +279,14 @@ class CloudSource:
                 log.warning("update check skipped: %s", e)
         self._next_fetch = time.time() + float(feed.get("poll_seconds", self.cfg["poll_seconds"]))
         return self._wait()
+
+    def _golf(self, golf: dict | None) -> None:
+        self.state.set_golf(golf)
+        self.golf_on.set() if golf else self.golf_on.clear()
+
+    def golf_tick(self) -> None:
+        """Shots should show right away, so golf skips the stream delay and the slower feed."""
+        self._golf(_http_json(f"{self.server}/api/device/golf", headers=self._headers(), timeout=5).get("golf"))
 
     def _apply(self, shown: dict, latest: dict) -> None:
         """Scores and everything that comes with them (alerts, player stats, fantasy points, between-games
@@ -397,6 +415,22 @@ def data_loop(source, state: State, stop: threading.Event):
             wait = backoff
             backoff = min(backoff * 2, 120)
         stop.wait(wait)
+
+
+GOLF_POLL_SECONDS = 1.0
+GOLF_STALE_SECONDS = 30
+
+
+def golf_loop(source: CloudSource, stop: threading.Event):
+    while not stop.is_set():
+        if not source.golf_on.wait(1.0):
+            continue
+        try:
+            source.golf_tick()
+            stop.wait(GOLF_POLL_SECONDS)
+        except Exception as e:
+            log.warning("golf update failed: %s", e)
+            stop.wait(3)
 
 
 def read_wifi_state(path: str) -> tuple[str, str, str, str]:
@@ -566,6 +600,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
     logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
     focus_cache: dict[str, Any] = {}
     countdown_cache: dict[str, Any] = {}
+    golf_clock = golf_mod.ShotClock()
 
     def tz():
         name = state.settings.get("timezone") or cfg.get("timezone")
@@ -619,6 +654,11 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             link, idle, msgs, players, ticker = state.link_url, state.idle, state.messages, state.players, state.ticker
             fantasy = state.fantasy
             alert = state.alert_queue[0] if state.alert_queue and mode == "games" else None
+            golf = state.golf if mode == "games" and time.time() - state.golf_at < GOLF_STALE_SECONDS else None
+        now = time.time()
+        # a shot plays right away; score alerts wait their turn and show between shots
+        if golf and golf_clock.playing(golf.get("shot"), now) and not (alert and "_t0" in alert):
+            return golf_mod.screen(golf, golf_clock.elapsed(golf["shot"], now), now, width)
         if alert is not None:
             started = alert.setdefault("_t0", time.time())
             t = time.time() - started
@@ -635,6 +675,8 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             return splash.splash_frame(clock() - boot_t0, "LOADING SCORES...", width)
         if mode == "error" and not games:
             return render.message_screen(msg or "ERROR", "RETRYING...", color=render.RED)
+        if golf:
+            return golf_mod.screen(golf, None, now, width)
         show_logos = state.settings.get("logos", True) is not False
         logo_fn = logo_cache.get if show_logos else None
         if countdown_mod.in_window(cd_secs):
@@ -734,6 +776,8 @@ def run(cfg, backend, frames: int | None = None, on_frame=None, test_alert=False
         state.test_countdown = test_countdown_game(test_countdown)
     t = threading.Thread(target=data_loop, args=(source, state, stop), daemon=True)
     t.start()
+    if hasattr(source, "golf_tick"):
+        threading.Thread(target=golf_loop, args=(source, stop), daemon=True).start()
     n = 0
     dt = 1.0 / cfg["fps"]
     # tests and GIF export render as fast as they can, so they run on frame time

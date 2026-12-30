@@ -43,6 +43,7 @@
   <a class="btn hidden" id="pick" href="/" target="_blank" rel="noopener">Pick games</a>
   <button id="test" type="button">Test alert</button>
   <button id="testcd" type="button">Test countdown</button>
+  <button id="testgolf" type="button">Test golf mode</button>
   <button id="full" type="button">Full screen</button>
   <button id="reset" type="button">Reset board</button>
 </div>
@@ -143,6 +144,7 @@
         status(true, "Waiting to be paired"); $("count").textContent = "";
       } else {
         $("pairBox").classList.add("hidden"); $("pick").classList.remove("hidden");
+        preview.setGolf(feed.golf); golfOn = !!feed.golf;
         latest = feed; delayQ.push([Date.now(), feed]); showDue(true);
       }
     } catch (e) {
@@ -167,6 +169,15 @@
     preview.countdown = testCd; preview.countdownOn = true;
     setTimeout(() => { testCd = null; preview.countdown = latest && latest.countdown || null; }, 30000);
   };
+
+  // golf shots come every second and skip the stream delay, like on the Pi
+  let golfOn = false;
+  setInterval(async () => {
+    if (!golfOn || !creds) return;
+    try { const r = await j("/api/device/golf", { headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } });
+      preview.setGolf(r.golf); golfOn = !!r.golf; } catch (e) {}
+  }, 1000);
+  $("testgolf").onclick = () => preview.playGolfDemo(((latest && latest.settings || {}).golf || {}).layout || "split");
 
   let testN = 0;
   $("test").onclick = () => {

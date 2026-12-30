@@ -295,6 +295,12 @@ async function demoApi(method, path, body) {
     demoState.devices.push(d); return d;
   }
   if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/(players|ticker)$/.test(path) || path.startsWith("/api/markets/")) return [];
+  if (path.startsWith("/api/me/golf")) {
+    const gs = demoState.golf ||= { sim: "", port: 0, linked: false, download: false, helper: {} };
+    if (path.endsWith("/code")) return { code: "DEMO7K4Q", minutes: 15 };
+    if (method === "PUT") Object.assign(gs, body);
+    return { ...gs };
+  }
   if (/^\/api\/me\/devices\/\w+\/fantasy$/.test(path)) return null;
   if (path.startsWith("/api/fantasy/")) throw new Error("Fantasy leagues need the live server (this is the offline demo).");
   if ((m = path.match(/^\/api\/me\/devices\/(\w+)\/messages(?:\/(\w+))?$/))) {   // custom messages (kept in this browser only)
@@ -312,7 +318,7 @@ async function demoApi(method, path, body) {
     if (!d) throw new Error("display not found");
     if (method === "DELETE") { demoState.devices = demoState.devices.filter(x => x !== d); return { ok: true }; }
     if (m[2] === "/selection") { d.selection = JSON.parse(JSON.stringify(body)); return d.selection; }
-    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "gm_field", "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "countdown", "weather", "ticker", "night", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
+    if (m[2] === "/settings") { for (const k of ["brightness", "speed", "scroll_pps", "color_order", "rotate", "timezone", "alerts", "alert_scope", "stream_delay", "logos", "gm_play", "gm_stats", "gm_winprob", "gm_field", "idle_next", "idle_standings", "idle_playoffs", "idle_weather", "countdown", "weather", "ticker", "night", "golf", "auto_update", "display"]) if (body[k] != null) d.settings[k] = body[k];
       if (body.name) d.name = body.name; return JSON.parse(JSON.stringify(d)); }
     if (m[2] === "/preview") return selectGames(d.selection);
     if (m[2] === "/update-check") { d.status = { ...(d.status || {}), version: "3f9c2e1a", update_state: "up_to_date", latest: "3f9c2e1a", checked: Date.now() / 1000, reported: Date.now() / 1000, can_update: true }; return JSON.parse(JSON.stringify(d)); }
@@ -858,6 +864,70 @@ const DISPLAY_KNOBS = [
   ["gpio_slowdown", "GPIO slowdown", 0, 5, 1, 2, v => `${v}`, "Raise it if you see sparkles or garbled pixels. Pi Zero 2 W: 2, Pi 4: 4."],
   ["pwm_dither_bits", "Dithering", 0, 2, 1, 0, v => v ? `${v}` : "Off", "Trades a little shade accuracy for a faster refresh."]];
 
+const GOLF_LAYOUTS = [["split", "Split"], ["map", "Hole map"], ["both", "Take turns"]];
+const GOLF_PORT = 9921;   // where golf-helper listens on the sim PC
+function golfSteps(g) {
+  const it = g.sim === "infinite_tees", name = it ? "Infinite Tees" : "Muni Golf", b = t => `<strong>${t}</strong>`;
+  const get = [`${b("On your simulator PC, get the helper.")}<div class="muted">Open <b>${esc(location.host)}</b> in a browser there, come back to this page and download it. Keep the file somewhere handy, like the desktop.</div>
+      ${g.download ? `<a class="gmb" style="display:inline-block;margin-top:8px;text-decoration:none" href="/download/ScoreTimeGolf.exe" download>Download for Windows</a>` : `<div class="muted" style="color:#ff8a8a">This server doesn't have the helper yet. Update the server first.</div>`}`,
+    `${b("Open ScoreTimeGolf.exe.")}<div class="muted">Windows may say it protected your PC, because the helper isn't signed. Click <b>More info</b>, then <b>Run anyway</b>.</div>`,
+    `${b("Link it to your account.")}<div class="muted">Get a code here and type it into the helper's window. You only do this once.</div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="gmb" id="gfCode" type="button">Get a code</button><b id="gfCodeV" style="font:700 22px ui-monospace,Menlo,monospace;letter-spacing:3px"></b></div><div class="muted" id="gfCodeT"></div>`];
+  const rela = `In r\u0113l\u0101, pick <b>${name}</b> as the simulator. Then open Settings, Simulator Connection, and set the port to <b>${GOLF_PORT}</b>. Leave the address at 127.0.0.1. Note the old port first: set it back if you ever want to play without the helper.`;
+  const mid = it ? [`${b("Point r\u0113l\u0101 at the helper.")}<div class="muted">${rela} The helper passes every shot on to Infinite Tees.</div>`]
+    : [`${b("Disconnect the launch monitor inside Muni Golf.")}<div class="muted">When Muni connects to it directly, the shots never pass through the helper, and most launch monitors only talk to one app at a time.</div>`,
+       `${b("Connect it with r\u0113l\u0101 instead.")}<div class="muted">r\u0113l\u0101 is a free Windows app (<a href="https://docs.rela.golf/rela/user-guide/" target="_blank" rel="noopener" style="color:var(--accent)">guide</a>). Connect your launch monitor there. ${rela}</div>`];
+  const play = [`${b("Play.")}<div class="muted">Start the helper, then ${name}${it ? ", and go into a round or the practice range (it only accepts shots there)" : " and a round"}. Connect the launch monitor in r\u0113l\u0101. The board switches to golf by itself, and goes back to scores when you stop.${it ? "" : " If Muni doesn't send the yards to the pin, the board shows how far you hit each shot without them."}</div>`];
+  return [...get, ...mid, ...play].map(t => `<div class="step"><div>${t}</div></div>`).join("");
+}
+function golfStatus(g) {
+  const h = g.helper || {};
+  if (!g.linked) return ["", "Not set up yet. Follow the steps below."];
+  if (!h.open) return ["", "The helper isn't running on your simulator PC."];
+  if (h.problem) return ["bad", h.problem];
+  if (!h.monitor) return ["", `The helper is running. Waiting for r\u0113l\u0101 to connect on port ${GOLF_PORT}.`];
+  if (!h.sim) return ["", "Waiting for the simulator."];
+  return ["ok", h.to_pin ? `Connected. ${Math.round(h.to_pin)} yards to the pin.` : h.last_shot ? "Connected and getting shots. The simulator hasn't sent yards to the pin, so the board shows your shots only." : "Connected. Hit a shot."];
+}
+async function golfSettings(box, dev, put) {
+  let g, open = null, code = null;
+  try { g = await api("GET", "/api/me/golf"); } catch (e) { box.innerHTML = `<strong>Golf simulator</strong><div class="muted">${esc(e.message)}</div>`; return; }
+  const cfg = () => ({ show: true, layout: "split", ...(dev.settings.golf || {}) });
+  const status = () => { const [c, t] = golfStatus(g), el = box.querySelector("#gfStatus"); if (el) { el.textContent = t; el.style.color = c === "ok" ? "var(--accent)" : c === "bad" ? "#ff8a8a" : ""; } };
+  const saveSim = async (sim, port) => { try { g = await api("PUT", "/api/me/golf", { sim, port }); toast("Saved"); } catch (e) { toast(e.message); } draw(); };
+  const draw = () => {
+    if (open === null) open = !g.linked;
+    box.innerHTML = `<div><strong>Golf simulator</strong><div class="muted">Yards to the pin and how far you hit it, on the board while you play.</div></div>
+      <div class="field">Your simulator<div class="seg">${[["infinite_tees", "Infinite Tees"], ["muni", "Muni Golf"]].map(([v, l]) => `<button data-gfs="${v}" class="${g.sim === v ? "on" : ""}">${l}</button>`).join("")}</div>
+        <span class="muted">Used by every board on your account.</span></div>
+      <label class="row" style="justify-content:space-between"><span>Show golf while I play<div class="muted">On this board. Turn it off to keep scores up.</div></span>
+        <span class="switch"><input type="checkbox" id="gfShow" ${cfg().show ? "checked" : ""}><span></span></span></label>
+      <div class="field">Screen between shots<div class="seg">${GOLF_LAYOUTS.map(([v, l]) => `<button data-gfl="${v}" class="${cfg().layout === v ? "on" : ""}">${l}</button>`).join("")}</div></div>
+      <button class="btn" id="gfDemo" type="button">Preview golf mode above</button>
+      ${g.sim ? `<div id="gfStatus" class="muted" role="status"></div>
+      <details id="gfGuide" ${open ? "open" : ""}><summary style="cursor:pointer;font-weight:600;min-height:32px">How to set it up</summary><div class="steps">${golfSteps(g)}</div></details>
+      <details><summary class="muted" style="cursor:pointer;min-height:32px">Advanced</summary>
+        <label class="field" style="margin-top:8px">Simulator port<input type="number" id="gfPort" min="0" max="65535" inputmode="numeric" placeholder="Automatic" value="${g.port || ""}">
+          <span class="muted">Leave empty unless you changed it in the simulator. Infinite Tees normally uses 999 and Muni Golf 9210.</span></label>
+        ${g.linked ? `<button class="gmb" id="gfUnlink" type="button" style="margin-top:10px">Unlink the simulator PC</button>` : ""}</details>` : `<div class="muted">Pick your simulator to see how to set it up.</div>`}`;
+    box.querySelectorAll("[data-gfs]").forEach(b => b.onclick = () => saveSim(b.dataset.gfs, 0));
+    box.querySelectorAll("[data-gfl]").forEach(b => b.onclick = async () => { await put({ golf: { ...cfg(), layout: b.dataset.gfl } }); toast("Saved"); draw(); });
+    box.querySelector("#gfShow").onchange = async e => { await put({ golf: { ...cfg(), show: e.target.checked } }); toast("Saved"); };
+    box.querySelector("#gfDemo").onclick = () => { preview.playGolfDemo(cfg().layout); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    if (!g.sim) return;
+    box.querySelector("#gfGuide").ontoggle = e => { open = e.target.open; };
+    box.querySelector("#gfPort").onchange = e => saveSim(g.sim, Math.max(0, Math.min(65535, Math.round(+e.target.value || 0))));
+    const showCode = () => { if (code) { box.querySelector("#gfCodeV").textContent = code.code; box.querySelector("#gfCodeT").textContent = `Works once, for ${code.minutes} minutes.`; } };
+    box.querySelector("#gfCode").onclick = async () => { try { code = await api("POST", "/api/me/golf/code"); showCode(); } catch (e) { toast(e.message); } };
+    const un = box.querySelector("#gfUnlink"); if (un) un.onclick = async () => { g = await api("DELETE", "/api/me/golf/link"); code = null; open = true; toast("Unlinked"); draw(); };
+    showCode(); status();
+  };
+  draw();
+  timers.push(setInterval(async () => {
+    try { const n = await api("GET", "/api/me/golf"), was = g.linked; g = n; if (was !== n.linked) { code = null; draw(); if (n.linked) toast("Simulator PC linked"); } else status(); } catch (e) {}
+  }, 3000));
+}
+
 function settingsTab(el, dev, refreshPreview = () => {}) {
   const s = dev.settings, id = dev.id;
   el.innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:16px">
@@ -890,6 +960,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
         `<label class="row" style="justify-content:space-between"><span>${l}<div class="muted">${d}</div></span>
           <span class="switch"><input type="checkbox" data-gm="${k}" ${s[k] !== false ? "checked" : ""}><span></span></span></label>`).join("")}
     </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:14px" id="golfCard"></div>
     <label class="row card" style="justify-content:space-between"><span>Game day countdown<div class="muted">On game day, a big countdown to your team's next game with both logos takes turns with the scores (and stays up for the last 5 minutes). When the clock hits zero, a kickoff animation plays.</div></span>
       <span class="switch"><input type="checkbox" id="cdOn" ${s.countdown !== false ? "checked" : ""}><span></span></span></label>
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
@@ -958,6 +1029,7 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
   document.getElementById("co").onchange = async e => { await put({ color_order: e.target.value }); toast("Saved. Check the color test on the board"); };
   document.getElementById("rot").onchange = async e => { await put({ rotate: e.target.checked ? 180 : 0 }); toast("Saved. The board flips within 15 seconds"); };
   flickerSettings(dev, put);
+  golfSettings(document.getElementById("golfCard"), dev, put);
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
   const upStatus = () => {
     const st = dev.status || {}, v = st.version ? st.version.slice(0, 7) : "", ago = st.checked ? timeAgo(st.checked) : "";

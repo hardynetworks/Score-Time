@@ -5,3 +5,5 @@ venv/
 .venv/
 *.gif
 .env
+server/downloads/
+golf-helper/golf-helper*

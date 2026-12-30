@@ -14,6 +14,8 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
+      args:
+        - PUBLIC_URL=${SCORETIME_PUBLIC_URL:-https://score.hardynetworks.net}
     restart: unless-stopped
     environment:
       - SCORETIME_DB=/data/scoretime.db
