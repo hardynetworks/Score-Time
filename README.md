@@ -172,20 +172,22 @@ Run it again to update, or add `--reconfigure` (`... | sudo bash -s -- --reconfi
 
 ## Golf simulator helper
 
-`golf-helper/` is a small Windows program (Go, no dependencies) for the simulator PC. It sits between the launch monitor's software and the simulator and passes everything on unchanged, both ways:
+`golf-helper/` is a small Windows program (Go, no dependencies) for the simulator PC. How it gets the numbers depends on the simulator picked in the app:
 
-```
-launch monitor -> rela (or other GSPro Open Connect software) -> helper :9921 -> Infinite Tees :999 or Muni Golf :9210
-                                                                   `-> Score Time server -> your boards
-```
+- **Infinite Tees:** it sits between the launch monitor's software and the simulator and passes everything on unchanged, both ways.
+
+  ```
+  launch monitor -> rela (or other GSPro Open Connect software) -> helper :9921 -> Infinite Tees :999
+                                                                     `-> Score Time server -> your boards
+  ```
+- **Muni Golf:** it reads the numbers off the screen with Windows' built-in text recognition (`hud.go`, `screen.go`, `ocr_windows.go`), about once a second. Muni keeps its own launch monitor connection. Pictures stay on the PC. This gives yards to the pin, carry, total, club, hole, par and the score, so birdies and better get an animation. It looks for Muni's labels in the corners of each monitor, so a big change to Muni's screen layout would need an update here.
 
 - `server/Dockerfile` builds it, and the app offers it at `/download/ScoreTimeGolf.exe`. It links to an account with a one-time code and gets a token that can only send golf data.
-- **Yards to the pin** come from the simulator's replies (`Player.DistanceToTarget` in the Code 201 message), read as yards. The published Open Connect format doesn't include that field. Infinite Tees has been seen sending it; Muni Golf is unconfirmed. Without it the board shows the shots only.
+- **With Infinite Tees, yards to the pin** come from the simulator's replies (`Player.DistanceToTarget` in the Code 201 message), read as yards. The published Open Connect format doesn't include that field. Infinite Tees has been seen sending it. Without it the board shows the shots only.
 - **Shot distance** is the launch monitor's carry when it sends one, otherwise a ball-flight estimate. Roll is always an estimate, so the total can differ from the simulator's by some yards.
-- Hole number and par aren't in the protocol. The shot count starts over when the distance jumps to a new hole.
-- A launch monitor connected directly inside the simulator (Muni's own Bluetooth connection) bypasses the helper.
+  Hole number and par aren't in the protocol. The shot count starts over when the distance jumps to a new hole.
 - `ScoreTimeGolf.exe -relink` links it to another account; `-listen` changes the port.
-- Tests: `cd golf-helper && go test ./...`
+- Tests: `cd golf-helper && go test ./...`. `.github/workflows/golf-helper.yml` runs them on Windows with the real text recognition.
 
 ### Known gaps in this starter (next steps)
 

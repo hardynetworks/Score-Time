@@ -600,7 +600,7 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
     logo_cache = logos_mod.LogoCache(Path(cfg["state_file"]).parent / "logos")
     focus_cache: dict[str, Any] = {}
     countdown_cache: dict[str, Any] = {}
-    golf_clock = golf_mod.ShotClock()
+    golf_clock, hole_clock = golf_mod.ShotClock(), golf_mod.ShotClock()
 
     def tz():
         name = state.settings.get("timezone") or cfg.get("timezone")
@@ -657,8 +657,11 @@ def build_frame_source(state: State, cfg, width: int, clock=time.time):
             golf = state.golf if mode == "games" and time.time() - state.golf_at < GOLF_STALE_SECONDS else None
         now = time.time()
         # a shot plays right away; score alerts wait their turn and show between shots
-        if golf and golf_clock.playing(golf.get("shot"), now) and not (alert and "_t0" in alert):
-            return golf_mod.screen(golf, golf_clock.elapsed(golf["shot"], now), now, width)
+        if golf and not (alert and "_t0" in alert):
+            shot, hole = golf.get("shot"), golf.get("hole_result")
+            playing = golf_clock.playing(shot, now)
+            if hole_clock.playing(hole, now, golf_mod.HOLE_SECONDS) or playing:
+                return golf_mod.screen(golf, golf_clock.elapsed(shot, now), now, width, hole_clock.elapsed(hole, now))
         if alert is not None:
             started = alert.setdefault("_t0", time.time())
             t = time.time() - started

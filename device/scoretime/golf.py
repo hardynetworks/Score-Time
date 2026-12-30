@@ -26,6 +26,7 @@ LINE = (45, 45, 45)
 FLIGHT_SECONDS = 2.8          # ball in the air and rolling out
 RESULT_SECONDS = 3.0          # the distance on its own
 PUTT_SECONDS = 2.2
+HOLE_SECONDS = 3.4           # BIRDIE!
 SWAP_SECONDS = 8              # layout "both": split and hole map take turns
 PUTTS_IN_FEET = 40            # with the putter in hand, distances under this many yards show in feet
 
@@ -104,11 +105,13 @@ def _split(g, sh, w):
     for x in (73, 119):
         _rect(img, x, 2, x, 29, LINE)
     rows = []
+    if g.get("hole") and g.get("par"):                     # Muni Golf shows these; Infinite Tees doesn't send them
+        rows = [(f"HOLE {g['hole']}", WHITE), (f"PAR {g['par']}", GREY)]
     if g.get("stroke"):
         rows.append((f"SHOT {g['stroke']}", YELLOW))
-    if g.get("club"):
+    if g.get("club") and len(rows) < 2:
         rows.append((club_name(g["club"]), WHITE))
-    if sh and not sh.get("putt"):
+    if sh and not sh.get("putt") and len(rows) < 3:
         rows.append((f"{_r(sh['speed'])} MPH", CYAN))
     for i, (t, c) in enumerate(rows):
         _mid(img, 96, (12 if len(rows) == 1 else 7 if len(rows) == 2 else 2) + i * 10, t, c)
@@ -170,9 +173,10 @@ def _range(g, sh, w):
     if sh.get("putt"):
         rows = [("BALL", f"{sh['speed']:.1f} MPH", CYAN)]
     else:
-        off = _r(abs(sh.get("offline") or 0))
-        rows = [("CARRY", f"{_r(sh['carry'])} YD", PIN), ("BALL", f"{_r(sh['speed'])} MPH", CYAN),
-                ("OFFLINE", f"{off} YD {'R' if sh['offline'] > 0 else 'L'}" if off else "STRAIGHT", YELLOW)]
+        rows = [("CARRY", f"{_r(sh['carry'])} YD", PIN), ("BALL", f"{_r(sh['speed'])} MPH", CYAN)]
+        if sh.get("offline") is not None:
+            off = _r(abs(sh["offline"]))
+            rows.append(("OFFLINE", f"{off} YD {'R' if sh['offline'] > 0 else 'L'}" if off else "STRAIGHT", YELLOW))
     for i, (label, v, c) in enumerate(rows):
         draw_text(img, 79, 2 + i * 10, label, GREY)
         _right(img, w - 3, 2 + i * 10, v, c)
@@ -256,12 +260,31 @@ def _putt(sh, t, w):
     return img
 
 
+def _hole(diff, t, w):
+    img = Image.new("RGB", (w, H))
+    word = {-1: "BIRDIE!", -2: "EAGLE!"}.get(diff, "ALBATROSS!")
+    cols = (PIN, YELLOW, WHITE, RED)
+    for i in range(70):                                    # confetti
+        y = (t - (i * 7 % 23) / 23 * 1.6) * (12 + i * 5 % 11)
+        if 0 <= y < H:
+            _px(img, (i * 53) % w, math.floor(y), _dim(cols[i % 4], 0.55))
+    scale = 3 if len(word) < 8 else 2
+    tw, y = text_width(word, scale), (H - 7 * scale) // 2
+    x = (w - tw - 36) // 2
+    _rect(img, x - 3, y - 2, x + tw + 40, y + 7 * scale + 1, (0, 0, 0))
+    draw_text(img, x, y, word, YELLOW if int(t * 4) % 2 else WHITE, scale)
+    draw_text(img, x + tw + 8, y, str(diff), RED, scale)
+    return img
+
+
 def shot_seconds(sh: dict[str, Any]) -> float:
     return PUTT_SECONDS if sh.get("putt") else FLIGHT_SECONDS + RESULT_SECONDS
 
 
-def screen(g: dict[str, Any], shot_t: float | None, now: float, width: int = 192) -> Image.Image:
-    """shot_t: seconds since the last shot arrived, or None when its animation shouldn't play."""
+def screen(g: dict[str, Any], shot_t: float | None, now: float, width: int = 192,
+           hole_t: float | None = None) -> Image.Image:
+    """shot_t, hole_t: seconds since the last shot or finished hole arrived, or None when that
+    animation shouldn't play."""
     sh = g.get("shot")
     if sh and shot_t is not None and shot_t < shot_seconds(sh):
         if sh.get("putt"):
@@ -269,6 +292,8 @@ def screen(g: dict[str, Any], shot_t: float | None, now: float, width: int = 192
         if shot_t < FLIGHT_SECONDS:
             return _flight(sh, shot_t, width)
         return _result(g, sh, shot_t - FLIGHT_SECONDS, width)
+    if g.get("hole_result") and hole_t is not None and hole_t < HOLE_SECONDS:
+        return _hole(g["hole_result"]["diff"], hole_t, width)
     if not g.get("to_pin"):
         return _range(g, sh, width)
     layout = g.get("layout", "split")
@@ -278,7 +303,7 @@ def screen(g: dict[str, Any], shot_t: float | None, now: float, width: int = 192
 
 
 class ShotClock:
-    """Starts each shot's animation once, when it first reaches the board."""
+    """Starts each animation once, when its shot (or finished hole) first reaches the board."""
 
     def __init__(self):
         self._id: str | None = None
@@ -293,6 +318,6 @@ class ShotClock:
             self._t0 = now if sh.get("age", 0) < 10 else None
         return None if self._t0 is None else now - self._t0
 
-    def playing(self, sh: dict[str, Any] | None, now: float) -> bool:
+    def playing(self, sh: dict[str, Any] | None, now: float, seconds: float | None = None) -> bool:
         t = self.elapsed(sh, now)
-        return t is not None and t < shot_seconds(sh)
+        return t is not None and t < (shot_seconds(sh) if seconds is None else seconds)

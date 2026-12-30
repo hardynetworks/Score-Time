@@ -1006,9 +1006,14 @@ class GolfShotIn(BaseModel):
     carry: float = Field(ge=0, le=999, allow_inf_nan=False)
     total: float = Field(ge=0, le=999, allow_inf_nan=False)
     speed: float = Field(ge=0, le=400, allow_inf_nan=False)
-    offline: float = Field(default=0, ge=-999, le=999, allow_inf_nan=False)
+    offline: float | None = Field(default=None, ge=-999, le=999, allow_inf_nan=False)
     putt: bool = False
     from_: float = Field(default=0, ge=0, le=2000, alias="from", allow_inf_nan=False)
+
+
+class GolfHoleIn(BaseModel):
+    id: str = Field(max_length=40)
+    diff: int = Field(ge=-4, le=-1)     # under par: -1 birdie, -2 eagle
 
 
 class GolfStateIn(BaseModel):
@@ -1021,7 +1026,10 @@ class GolfStateIn(BaseModel):
     pin_wait: bool = False
     hole_yds: float = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
     stroke: int = Field(default=0, ge=0, le=99)
+    hole: int = Field(default=0, ge=0, le=36)          # 0 = the simulator didn't say
+    par: int = Field(default=0, ge=0, le=9)
     last_shot: GolfShotIn | None = None
+    hole_result: GolfHoleIn | None = None
 
 
 def _golf_row(c, uid: int) -> sqlite3.Row:
@@ -1044,13 +1052,16 @@ def golf_for(uid: int, settings: dict[str, Any]) -> dict[str, Any] | None:
     st = live["state"]
     if not st["sim"] or now - live["active"] > GOLF_IDLE_SECONDS:
         return None
-    out = {k: st[k] for k in ("club", "to_pin", "pin_wait", "hole_yds", "stroke")}
+    out = {k: st[k] for k in ("club", "to_pin", "pin_wait", "hole_yds", "stroke", "hole", "par")}
     out["layout"] = cfg.get("layout", "split")
     out["shot"] = None
     if st["last_shot"]:
         sh = st["last_shot"]
         # its age by this server's clock, so the sim PC's and the board's clocks don't matter
         out["shot"] = {**sh, "id": f"{sh['at']}-{sh['n']}", "age": round(now - live["shot_seen"], 2)}
+    out["hole_result"] = None
+    if st["hole_result"]:
+        out["hole_result"] = {**st["hole_result"], "age": round(now - live["hole_seen"], 2)}
     return out
 
 
@@ -1130,13 +1141,15 @@ def golf_state(body: GolfStateIn, x_golf_token: str = Header(...)):
     if not row:
         raise HTTPException(401, "This PC isn't linked.")
     now, st = time.time(), body.model_dump(by_alias=True)
-    was = _golf_live.get(row["user_id"]) or {"state": {}, "active": now, "shot_seen": 0.0}
+    was = _golf_live.get(row["user_id"]) or {"state": {}, "active": now, "shot_seen": 0.0, "hole_seen": 0.0}
     old = was["state"]
-    changed = any(st[k] != old.get(k) for k in ("sim", "club", "to_pin", "last_shot"))
+    changed = any(st[k] != old.get(k) for k in ("sim", "club", "to_pin", "last_shot", "hole"))
     # a shot already on record when this server (re)starts isn't new
     new_shot = bool(old) and st["last_shot"] is not None and st["last_shot"] != old.get("last_shot")
+    new_hole = bool(old) and st["hole_result"] is not None and st["hole_result"] != old.get("hole_result")
     _golf_live[row["user_id"]] = {"state": st, "seen": now, "active": now if changed else was["active"],
-                                  "shot_seen": now if new_shot else was["shot_seen"]}
+                                  "shot_seen": now if new_shot else was["shot_seen"],
+                                  "hole_seen": now if new_hole else was["hole_seen"]}
     return {"sim": row["sim"], "port": row["port"]}
 
 

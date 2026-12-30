@@ -873,11 +873,10 @@ function golfSteps(g) {
     `${b("Open ScoreTimeGolf.exe.")}<div class="muted">Windows may say it protected your PC, because the helper isn't signed. Click <b>More info</b>, then <b>Run anyway</b>.</div>`,
     `${b("Link it to your account.")}<div class="muted">Get a code here and type it into the helper's window. You only do this once.</div>
       <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="gmb" id="gfCode" type="button">Get a code</button><b id="gfCodeV" style="font:700 22px ui-monospace,Menlo,monospace;letter-spacing:3px"></b></div><div class="muted" id="gfCodeT"></div>`];
-  const rela = `In r\u0113l\u0101, pick <b>${name}</b> as the simulator. Then open Settings, Simulator Connection, and set the port to <b>${GOLF_PORT}</b>. Leave the address at 127.0.0.1. Note the old port first: set it back if you ever want to play without the helper.`;
-  const mid = it ? [`${b("Point r\u0113l\u0101 at the helper.")}<div class="muted">${rela} The helper passes every shot on to Infinite Tees.</div>`]
-    : [`${b("Disconnect the launch monitor inside Muni Golf.")}<div class="muted">When Muni connects to it directly, the shots never pass through the helper, and most launch monitors only talk to one app at a time.</div>`,
-       `${b("Connect it with r\u0113l\u0101 instead.")}<div class="muted">r\u0113l\u0101 is a free Windows app (<a href="https://docs.rela.golf/rela/user-guide/" target="_blank" rel="noopener" style="color:var(--accent)">guide</a>). Connect your launch monitor there. ${rela}</div>`];
-  const play = [`${b("Play.")}<div class="muted">Start the helper, then ${name}${it ? ", and go into a round or the practice range (it only accepts shots there)" : " and a round"}. Connect the launch monitor in r\u0113l\u0101. The board switches to golf by itself, and goes back to scores when you stop.${it ? "" : " If Muni doesn't send the yards to the pin, the board shows how far you hit each shot without them."}</div>`];
+  const mid = it ? [`${b("Point r\u0113l\u0101 at the helper.")}<div class="muted">In r\u0113l\u0101, pick <b>Infinite Tees</b> as the simulator. Then open Settings, Simulator Connection, and set the port to <b>${GOLF_PORT}</b>. Leave the address at 127.0.0.1. The helper passes every shot on to Infinite Tees. Note the old port first: set it back if you ever want to play without the helper.</div>`]
+    : [`${b("Leave Muni Golf the way it is.")}<div class="muted">Keep your launch monitor connected inside Muni. The helper reads the numbers Muni shows on the screen, so Muni has to stay visible, with nothing covering its corners. The pictures never leave your PC. Only the numbers are sent.</div>`];
+  const play = [it ? `${b("Play.")}<div class="muted">Start the helper, then Infinite Tees, and go into a round or the practice range (it only accepts shots there). Connect the launch monitor in r\u0113l\u0101. The board switches to golf by itself, and goes back to scores when you stop.</div>`
+    : `${b("Play.")}<div class="muted">Start the helper, then a round in Muni Golf. The board switches to golf by itself, and goes back to scores when you stop.</div>`];
   return [...get, ...mid, ...play].map(t => `<div class="step"><div>${t}</div></div>`).join("");
 }
 function golfStatus(g) {
@@ -885,6 +884,7 @@ function golfStatus(g) {
   if (!g.linked) return ["", "Not set up yet. Follow the steps below."];
   if (!h.open) return ["", "The helper isn't running on your simulator PC."];
   if (h.problem) return ["bad", h.problem];
+  if (g.sim === "muni" && !h.sim) return ["", "The helper is running. Start a round in Muni Golf."];
   if (!h.monitor) return ["", `The helper is running. Waiting for r\u0113l\u0101 to connect on port ${GOLF_PORT}.`];
   if (!h.sim) return ["", "Waiting for the simulator."];
   return ["ok", h.to_pin ? `Connected. ${Math.round(h.to_pin)} yards to the pin.` : h.last_shot ? "Connected and getting shots. The simulator hasn't sent yards to the pin, so the board shows your shots only." : "Connected. Hit a shot."];
@@ -907,8 +907,8 @@ async function golfSettings(box, dev, put) {
       ${g.sim ? `<div id="gfStatus" class="muted" role="status"></div>
       <details id="gfGuide" ${open ? "open" : ""}><summary style="cursor:pointer;font-weight:600;min-height:32px">How to set it up</summary><div class="steps">${golfSteps(g)}</div></details>
       <details><summary class="muted" style="cursor:pointer;min-height:32px">Advanced</summary>
-        <label class="field" style="margin-top:8px">Simulator port<input type="number" id="gfPort" min="0" max="65535" inputmode="numeric" placeholder="Automatic" value="${g.port || ""}">
-          <span class="muted">Leave empty unless you changed it in the simulator. Infinite Tees normally uses 999 and Muni Golf 9210.</span></label>
+        ${g.sim === "muni" ? "" : `<label class="field" style="margin-top:8px">Simulator port<input type="number" id="gfPort" min="0" max="65535" inputmode="numeric" placeholder="Automatic" value="${g.port || ""}">
+          <span class="muted">Leave empty unless you changed it in the simulator. Infinite Tees normally uses 999.</span></label>`}
         ${g.linked ? `<button class="gmb" id="gfUnlink" type="button" style="margin-top:10px">Unlink the simulator PC</button>` : ""}</details>` : `<div class="muted">Pick your simulator to see how to set it up.</div>`}`;
     box.querySelectorAll("[data-gfs]").forEach(b => b.onclick = () => saveSim(b.dataset.gfs, 0));
     box.querySelectorAll("[data-gfl]").forEach(b => b.onclick = async () => { await put({ golf: { ...cfg(), layout: b.dataset.gfl } }); toast("Saved"); draw(); });
@@ -916,7 +916,7 @@ async function golfSettings(box, dev, put) {
     box.querySelector("#gfDemo").onclick = () => { preview.playGolfDemo(cfg().layout); window.scrollTo({ top: 0, behavior: "smooth" }); };
     if (!g.sim) return;
     box.querySelector("#gfGuide").ontoggle = e => { open = e.target.open; };
-    box.querySelector("#gfPort").onchange = e => saveSim(g.sim, Math.max(0, Math.min(65535, Math.round(+e.target.value || 0))));
+    const pt = box.querySelector("#gfPort"); if (pt) pt.onchange = e => saveSim(g.sim, Math.max(0, Math.min(65535, Math.round(+e.target.value || 0))));
     const showCode = () => { if (code) { box.querySelector("#gfCodeV").textContent = code.code; box.querySelector("#gfCodeT").textContent = `Works once, for ${code.minutes} minutes.`; } };
     box.querySelector("#gfCode").onclick = async () => { try { code = await api("POST", "/api/me/golf/code"); showCode(); } catch (e) { toast(e.message); } };
     const un = box.querySelector("#gfUnlink"); if (un) un.onclick = async () => { g = await api("DELETE", "/api/me/golf/link"); code = null; open = true; toast("Unlinked"); draw(); };
