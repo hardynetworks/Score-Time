@@ -7,12 +7,12 @@ import (
 
 func TestYards(t *testing.T) {
 	for in, want := range map[string]float64{"433.0YDS": 433, "433.0 vos": 433, "4330YDS": 433, "225,9yds": 225.9, `29' 8"`: 9.9, "29’8”": 9.9,
-		"7'": 2.3, `0' 9"`: 0.3, "100.0M": 109.4, "9.5YDS": 9.5, "225.9": 225.9} {
+		"7'": 2.3, `0' 9"`: 0.3, "100.0M": 109.4, "9.5YDS": 9.5, "225.9": 225.9, `41 11"`: 14, `16° 5"`: 5.5} {
 		if got, ok := yards(in); !ok || got != want {
 			t.Errorf("%q: %v %v, want %v", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{"", "--", "433", "29.8", `298"`, "YDS"} {
+	for _, in := range []string{"", "--", "433", "29.8", `298"`, `73"`, "2 2", "YDS"} {
 		if got, ok := yards(in); ok {
 			t.Errorf("%q should be unreadable, got %v", in, got)
 		}

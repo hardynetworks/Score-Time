@@ -33,15 +33,17 @@ type HUD struct {
 }
 
 var (
-	reFeet  = regexp.MustCompile(`^(\d{1,3})['’‘′´` + "`" + `](\d{1,2})?`)
-	reYards = regexp.MustCompile(`^([\dOIL]{1,4}(?:[.,·]\d)?)([A-Z]+)$`)
-	reFar   = regexp.MustCompile(`^\d{3}[.,·]\d$`)
-	reNum   = regexp.MustCompile(`^(\d{1,4})[.,·]?(\d)?`)
-	rePar   = regexp.MustCompile(`^([+\-–—−])(\d{1,2})$`)
-	reHole  = regexp.MustCompile(`(?i)H[o0][l1t]e\s*(\d{1,2})\b.*?P[ao]r\s*(\d)\b(?:\D*(\d{2,3})\s*[YV])?`)
-	reClub  = regexp.MustCompile(`(?i)^(\d{1,2})\s*(wood|hybrid|iron)`)
-	reShot  = regexp.MustCompile(`^\d{1,2}$`)
-	digitOf = strings.NewReplacer("O", "0", "o", "0", "Q", "0", "l", "1", "I", "1", "|", "1", "S", "5", "B", "8", "Z", "2")
+	reFeet     = regexp.MustCompile(`^(\d{1,3})['’‘′´` + "`" + `](\d{1,2})?`)
+	reYards    = regexp.MustCompile(`^([\dOIL]{1,4}(?:[.,·]\d)?)([A-Z]+)$`)
+	reFeet2    = regexp.MustCompile(`^(\d{1,3})[°*.,]?\s+(\d{1,2})\s?["”“″]`) // the foot mark got lost: 41 11"
+	reFar      = regexp.MustCompile(`^\d{3}[.,·]\d$`)
+	reNum      = regexp.MustCompile(`^(\d{1,4})[.,·]?(\d)?`)
+	rePar      = regexp.MustCompile(`^([+\-–—−])(\d{1,2})$`)
+	reHole     = regexp.MustCompile(`(?i)H[o0][l1t]e\s*(\d{1,2})\b.*?P[ao]r\s*(\d|a)\b(?:\D*(\d{2,3})\s*[YV])?`)
+	reHoleWord = regexp.MustCompile(`(?i)^H[o0][l1t]e$`)
+	reClub     = regexp.MustCompile(`(?i)^(\d{1,2})\s*(wood|hybrid|iron)`)
+	reShot     = regexp.MustCompile(`^\d{1,2}$`)
+	digitOf    = strings.NewReplacer("O", "0", "o", "0", "Q", "0", "l", "1", "I", "1", "|", "1", "S", "5", "B", "8", "Z", "2")
 )
 
 // Cell is where a value should be when it wasn't read, so that spot can be looked at again.
@@ -112,7 +114,7 @@ func ParseTop(ws []Word, h *HUD) []Cell {
 			}
 		}
 		if best >= 0 && dist < 9*cols[best].h {
-			vals[cols[best].name] += w.Text
+			vals[cols[best].name] += " " + w.Text
 		}
 	}
 	var missed []Cell
@@ -138,6 +140,9 @@ func ParseTop(ws []Word, h *HUD) []Cell {
 
 // set fills in one value from its text, and says whether the text made sense.
 func (h *HUD) set(name, v string) bool {
+	if name != "pin" && name != "hole" {
+		v = strings.ReplaceAll(v, " ", "")
+	}
 	switch name {
 	case "pin":
 		y, ok := yards(v)
@@ -155,13 +160,26 @@ func (h *HUD) set(name, v string) bool {
 			h.ToPar, h.ToParOK = 0, true
 			return true
 		}
-		if m := rePar.FindStringSubmatch(v); m != nil {
+		if m := rePar.FindStringSubmatch(v); m != nil && (len(m[2]) == 1 || m[2] < "50") {
 			h.ToPar, _ = strconv.Atoi(m[2])
 			if m[1] != "+" {
 				h.ToPar = -h.ToPar
 			}
 			h.ToParOK = true
 			return true
+		}
+	case "hole":
+		if m := reHole.FindStringSubmatch(v); m != nil {
+			hole, _ := strconv.Atoi(m[1])
+			par, _ := strconv.Atoi(m[2])
+			if m[2] == "a" { // "Par 3" read as "Para"
+				par = 3
+			}
+			if hole >= 1 && hole <= 36 && par >= 3 && par <= 6 {
+				h.Hole, h.Par = hole, par
+				h.HoleYds, _ = strconv.ParseFloat("0"+m[3], 64)
+				return true
+			}
 		}
 	case "speed", "carry", "total":
 		n, ok := decimal(v)
@@ -176,8 +194,12 @@ func (h *HUD) set(name, v string) bool {
 // yards reads "433.0YDS", or 29'8" on the green. Muni always writes one decimal, so a
 // missing point ("4330YDS") is put back.
 func yards(s string) (float64, bool) {
+	lost := reFeet2.FindStringSubmatch(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, " ", "")
-	if m := reFeet.FindStringSubmatch(s); m != nil {
+	if m := reFeet.FindStringSubmatch(s); m != nil || lost != nil {
+		if m == nil {
+			m = lost
+		}
 		ft, _ := strconv.ParseFloat(m[1], 64)
 		in, _ := strconv.ParseFloat(m[2], 64)
 		return round1((ft + in/12) / 3), in < 12
@@ -292,14 +314,13 @@ func ParseRight(ws []Word, h *HUD) []Cell {
 	if read == 0 { // no shot yet: they all show "--"
 		missed = nil
 	}
-	for _, row := range rows(ws) {
-		if m := reHole.FindStringSubmatch(row); m != nil {
-			hole, _ := strconv.Atoi(m[1])
-			par, _ := strconv.Atoi(m[2])
-			if hole >= 1 && hole <= 36 && par >= 3 && par <= 6 {
-				h.Hole, h.Par = hole, par
-				h.HoleYds, _ = strconv.ParseFloat("0"+m[3], 64)
-			}
+	for _, w := range ws { // its own line, above the map
+		if !reHoleWord.MatchString(w.Text) {
+			continue
+		}
+		line := slices.DeleteFunc(slices.Clone(ws), func(o Word) bool { return math.Abs(o.cy()-w.cy()) > 0.6*w.H || o.X < w.X })
+		if !h.set("hole", strings.Join(rows(line), " ")) {
+			missed = append(missed, Cell{"hole", w.X - w.H/2, w.Y - w.H/3, w.X + 20*w.H, w.Y + 1.3*w.H})
 		}
 	}
 	return missed

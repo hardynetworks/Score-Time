@@ -147,7 +147,7 @@ func TestReadPictures(t *testing.T) {
 					}
 					for _, c := range cells {
 						s := look(r, pic, c, way)
-						t.Logf("%-14s %-8s %-6s %-14q %v", l.name, name, c.Name, s, got.set(c.Name, strings.ReplaceAll(s, " ", "")))
+						t.Logf("%-18s %-8s %-6s %-14q %v", l.name, name, c.Name, s, slices.ContainsFunc(s, func(t string) bool { return got.set(c.Name, t) }))
 					}
 				}
 			}

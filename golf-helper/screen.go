@@ -74,24 +74,26 @@ func readArea(r Reader, a image.Rectangle, screenH int) (*image.Gray, []Word, er
 	return img, ws, err
 }
 
-// looks are ways to show one value to the text recognition again when it skipped it.
+// looks are ways to show one value to the text recognition again when it skipped it. Windows
+// tends to skip very short text, so the value is repeated on a line.
 var looks = []struct {
 	name     string
 	size     float64
+	repeat   int
 	contrast bool // black on white, with the background flattened
 }{
-	{"contrast", 1, true}, {"contrast small", 0.6, true}, {"plain", 1, false}, {"contrast big", 1.6, true}, {"plain small", 0.6, false}, {"contrast smaller", 0.45, true}, {"contrast mid", 0.8, true},
+	{"4x contrast", 1, 4, true}, {"4x contrast small", 0.6, 4, true}, {"8x contrast", 0.8, 8, true}, {"4x plain", 1, 4, false},
+	{"contrast", 1, 1, true}, {"contrast small", 0.6, 1, true}, {"4x contrast big", 1.5, 4, true},
 }
 
-// look cuts one value out of the picture, gives it some room, and reads it.
-func look(r Reader, img *image.Gray, c Cell, way int) string {
+// look cuts one value out of the picture, gives it some room, and reads it. It returns what was
+// read at each repeat, the most common first.
+func look(r Reader, img *image.Gray, c Cell, way int) []string {
 	a := image.Rect(int(c.X0), int(c.Y0), int(c.X1), int(c.Y1)).Intersect(img.Rect)
 	if a.Dx() < 8 || a.Dy() < 8 {
-		return ""
+		return nil
 	}
 	l := looks[way]
-	pad := a.Dy()
-	out := image.NewGray(image.Rect(0, 0, a.Dx()+2*pad, a.Dy()+2*pad))
 	lo, hi := uint8(255), uint8(0)
 	for y := a.Min.Y; y < a.Max.Y; y++ {
 		for x := a.Min.X; x < a.Max.X; x++ {
@@ -99,11 +101,29 @@ func look(r Reader, img *image.Gray, c Cell, way int) string {
 			lo, hi = min(lo, v), max(hi, v)
 		}
 	}
+	// trim the empty sides
+	ink := image.Rectangle{}
+	for y := a.Min.Y; y < a.Max.Y; y++ {
+		for x := a.Min.X; x < a.Max.X; x++ {
+			if int(img.GrayAt(x, y).Y) > (int(lo)+int(hi))/2 {
+				ink = ink.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	if ink.Dx() < 2 || ink.Dy() < 6 {
+		return nil
+	}
+	a = ink.Inset(-2).Intersect(img.Rect)
+	pad := 3 * a.Dy() / 2
+	step := a.Dx() + pad
+	out := image.NewGray(image.Rect(0, 0, pad+l.repeat*step, a.Dy()+2*pad))
 	for i := range out.Pix {
 		out.Pix[i] = lo
 	}
-	for y := 0; y < a.Dy(); y++ {
-		copy(out.Pix[(y+pad)*out.Stride+pad:], img.Pix[(y+a.Min.Y)*img.Stride+a.Min.X:][:a.Dx()])
+	for n := 0; n < l.repeat; n++ {
+		for y := 0; y < a.Dy(); y++ {
+			copy(out.Pix[(y+pad)*out.Stride+pad+n*step:], img.Pix[(y+a.Min.Y)*img.Stride+a.Min.X:][:a.Dx()])
+		}
 	}
 	if l.contrast {
 		from, to := float64(lo)+0.35*float64(hi-lo), float64(lo)+0.85*float64(hi-lo)+1
@@ -116,9 +136,31 @@ func look(r Reader, img *image.Gray, c Cell, way int) string {
 	}
 	ws, err := r.Read(out)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return strings.Join(rows(ws), "")
+	parts := make([][]Word, l.repeat)
+	for _, w := range ws {
+		if w.W > (float64(a.Dx())+0.6*float64(pad))*l.size { // two repeats run together
+			continue
+		}
+		n := int((w.cx()/l.size - float64(pad)/2) / float64(step))
+		n = min(max(n, 0), l.repeat-1)
+		parts[n] = append(parts[n], w)
+	}
+	count := map[string]int{}
+	var texts []string
+	for _, p := range parts {
+		if t := strings.Join(rows(p), " "); t != "" {
+			if count[t]++; count[t] == 1 {
+				texts = append(texts, t)
+			}
+		}
+	}
+	if l.repeat > 1 { // seen once can be a fluke
+		texts = slices.DeleteFunc(texts, func(t string) bool { return count[t] < 2 })
+	}
+	slices.SortStableFunc(texts, func(a, b string) int { return count[b] - count[a] })
+	return texts
 }
 
 // readHUD reads one screen. It stops after the top panel when that isn't Muni Golf's.
@@ -127,7 +169,7 @@ func readHUD(r Reader, s image.Rectangle) (HUD, error) {
 	again := func(img *image.Gray, missed []Cell) {
 		for _, c := range missed {
 			for way := range looks {
-				if h.set(c.Name, strings.ReplaceAll(look(r, img, c, way), " ", "")) {
+				if slices.ContainsFunc(look(r, img, c, way), func(t string) bool { return h.set(c.Name, t) }) {
 					break
 				}
 			}
