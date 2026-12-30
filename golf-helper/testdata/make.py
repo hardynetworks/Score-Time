@@ -34,3 +34,7 @@ tee = [("E", ""), ("1", ""), ("433.0", "YDS"), ("2.0", "YDS")]
 screen("tee.png", tee, {}, "Hole 1 · Par 4 · 440 YDS", "Driver")
 screen("fairway.png", [("-2", ""), ("2", ""), ("225.9", "YDS"), ("0.1", "YDS")], {"APEX": "71.0", "RAW CARRY": "172.9", "BALL SPEED": "114.6", "TOTAL SPIN": "4513", "HLA": "-2.4", "VLA": "14.8", "CARRY": "180.9", "TOTAL": "208.2"}, "Hole 1 · Par 4 · 440 YDS", "3 Wood")
 screen("green.png", [("+3", ""), ("5", ""), ("29' 8\"", ""), ("0' 2\"", "")], {"APEX": "4.3", "RAW CARRY": "10.4", "BALL SPEED": "23.1", "TOTAL SPIN": "2949", "HLA": "-3.2", "VLA": "27.5", "CARRY": "9.8", "TOTAL": "19.6"}, "Hole 14 · Par 5 · 561 YDS", "Putter", (2560, 1440))
+putt = {"APEX": "0.0", "RAW CARRY": "0.0", "BALL SPEED": "6.1", "TOTAL SPIN": "214", "HLA": "0.4", "VLA": "1.1", "CARRY": "0.0", "TOTAL": "14.2"}
+screen("putt1.png", [("E", ""), ("3", ""), ("7' 3\"", ""), ("0' 1\"", "")], putt, "Hole 2 · Par 3 · 165 YDS", "Putter")
+screen("putt2.png", [("-1", ""), ("4", ""), ("41' 11\"", ""), ("1' 0\"", "")], putt, "Hole 18 · Par 5 · 530 YDS", "Putter")
+screen("putt3.png", [("+12", ""), ("2", ""), ("16' 5\"", ""), ("0' 4\"", "")], putt, "Hole 11 · Par 4 · 402 YDS", "Putter", (3840, 2160))

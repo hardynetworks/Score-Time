@@ -112,6 +112,9 @@ func TestReadPictures(t *testing.T) {
 		"tee":     {Found: true, ToParOK: true, Stroke: 1, ToPin: 433, Hole: 1, Par: 4, HoleYds: 440, Club: "DR", Panel: true},
 		"fairway": {Found: true, ToPar: -2, ToParOK: true, Stroke: 2, ToPin: 225.9, Hole: 1, Par: 4, HoleYds: 440, Club: "W3", Panel: true, Speed: 114.6, Carry: 180.9, Total: 208.2},
 		"green":   {Found: true, ToPar: 3, ToParOK: true, Stroke: 5, ToPin: 9.9, Hole: 14, Par: 5, HoleYds: 561, Club: "PT", Panel: true, Speed: 23.1, Carry: 9.8, Total: 19.6},
+		"putt1":   {Found: true, ToParOK: true, Stroke: 3, ToPin: 2.4, Hole: 2, Par: 3, HoleYds: 165, Club: "PT", Panel: true, Speed: 6.1, Total: 14.2},
+		"putt2":   {Found: true, ToPar: -1, ToParOK: true, Stroke: 4, ToPin: 14, Hole: 18, Par: 5, HoleYds: 530, Club: "PT", Panel: true, Speed: 6.1, Total: 14.2},
+		"putt3":   {Found: true, ToPar: 12, ToParOK: true, Stroke: 2, ToPin: 5.5, Hole: 11, Par: 4, HoleYds: 402, Club: "PT", Panel: true, Speed: 6.1, Total: 14.2},
 	}
 	for name, w := range want {
 		img := load(t, filepath.Join("testdata", name+".png"))

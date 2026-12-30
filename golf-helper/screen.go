@@ -80,7 +80,7 @@ var looks = []struct {
 	size     float64
 	contrast bool // black on white, with the background flattened
 }{
-	{"contrast", 1, true}, {"contrast small", 0.6, true}, {"plain", 1, false}, {"contrast big", 1.6, true}, {"plain small", 0.6, false},
+	{"contrast", 1, true}, {"contrast small", 0.6, true}, {"plain", 1, false}, {"contrast big", 1.6, true}, {"plain small", 0.6, false}, {"contrast smaller", 0.45, true}, {"contrast mid", 0.8, true},
 }
 
 // look cuts one value out of the picture, gives it some room, and reads it.
