@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS devices (
   selection TEXT NOT NULL DEFAULT '{"leagues":{},"pinned":[],"hide_final":false}',
   settings TEXT NOT NULL DEFAULT '{"brightness":70,"speed":1,"timezone":null}',
   last_seen REAL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS golf (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  sim TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT UNIQUE, code_hash TEXT UNIQUE, code_expires REAL);
 """
 
 
@@ -254,7 +258,18 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
     if not live:
         out["idle"] = idle_for(sel, settings, games)
     out["countdown"] = countdown_for(sel, settings, games)
+    out["golf"] = golf_for(dev["user_id"], settings)
+    if out["golf"] is None and golf_helper_open(dev["user_id"]):
+        out["poll_seconds"] = min(out["poll_seconds"], 5)     # about to play: notice it quickly
     return out
+
+
+@app.get("/api/device/golf")
+def device_golf(dev: sqlite3.Row = Depends(current_device)):
+    """Just the golf state: the board asks every second while someone is playing."""
+    if dev["user_id"] is None:
+        return {"golf": None}
+    return {"golf": golf_for(dev["user_id"], json.loads(dev["settings"]))}
 
 
 def followed_teams(sel: dict[str, Any]) -> list[tuple[str, str]]:
@@ -752,6 +767,11 @@ class DisplayIn(BaseModel):
     test: float | None = None          # "Show test pattern": the board shows it when this changes
 
 
+class GolfShowIn(BaseModel):
+    show: bool = True                  # switch to the golf screens while you play
+    layout: str = Field(default="split", pattern=r"^(split|map|both)$")
+
+
 class SettingsIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     brightness: int | None = Field(default=None, ge=5, le=100)
@@ -778,6 +798,7 @@ class SettingsIn(BaseModel):
     fantasy: FantasyIn | None = None
     night: NightIn | None = None
     display: DisplayIn | None = None   # flicker fix settings
+    golf: GolfShowIn | None = None     # golf simulator mode
     auto_update: bool | None = None    # install new Score Time software from GitHub automatically (overnight)
 
 
@@ -793,6 +814,8 @@ def set_settings(device_id: str, body: SettingsIn, uid: int = Depends(current_us
                 s[k] = v
         if body.display is not None:
             s["display"] = body.display.model_dump(exclude_none=True)
+        if body.golf is not None:
+            s["golf"] = body.golf.model_dump()
         if body.night is not None:
             s["night"] = body.night.model_dump()
         if body.weather is not None:
@@ -962,6 +985,166 @@ def fantasy_preview(device_id: str, uid: int = Depends(current_user)):
     with db() as c:
         row = _own_device(c, uid, device_id)
     return fantasy_for(json.loads(row["settings"]))
+
+
+# --------------------------------------------------------------------------- #
+# Golf simulator: a small helper on the sim PC (golf-helper/) sends each shot and
+# the yards to the pin; every board on the account shows them while you play.
+# --------------------------------------------------------------------------- #
+GOLF_SIMS = {"infinite_tees": "Infinite Tees", "muni": "Muni Golf"}
+GOLF_HELPER = Path(os.environ.get("SCORETIME_GOLF_HELPER", str(HERE / "downloads" / "ScoreTimeGolf.exe")))
+GOLF_CODE_SECONDS = 900
+GOLF_HELPER_SECONDS = 20      # the helper reports at least every 5 s
+GOLF_IDLE_SECONDS = 900       # no shot, club or distance change for this long: back to scores
+_golf_live: dict[int, dict[str, Any]] = {}    # user id -> latest report; only matters while playing
+
+
+class GolfShotIn(BaseModel):
+    n: int = Field(ge=1, le=1_000_000)
+    at: int = Field(ge=0, le=10 ** 14)
+    club: str = Field(default="", max_length=12)
+    carry: float = Field(ge=0, le=999, allow_inf_nan=False)
+    total: float = Field(ge=0, le=999, allow_inf_nan=False)
+    speed: float = Field(ge=0, le=400, allow_inf_nan=False)
+    offline: float = Field(default=0, ge=-999, le=999, allow_inf_nan=False)
+    putt: bool = False
+    from_: float = Field(default=0, ge=0, le=2000, alias="from", allow_inf_nan=False)
+
+
+class GolfStateIn(BaseModel):
+    version: str = Field(default="", max_length=20)
+    monitor: bool = False
+    sim: bool = False
+    problem: str = Field(default="", max_length=300)
+    club: str = Field(default="", max_length=12)
+    to_pin: float = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
+    pin_wait: bool = False
+    hole_yds: float = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
+    stroke: int = Field(default=0, ge=0, le=99)
+    last_shot: GolfShotIn | None = None
+
+
+def _golf_row(c, uid: int) -> sqlite3.Row:
+    c.execute("INSERT OR IGNORE INTO golf (user_id) VALUES (?)", (uid,))
+    return c.execute("SELECT * FROM golf WHERE user_id=?", (uid,)).fetchone()
+
+
+def golf_helper_open(uid: int) -> bool:
+    live = _golf_live.get(uid)
+    return bool(live) and time.time() - live["seen"] < GOLF_HELPER_SECONDS
+
+
+def golf_for(uid: int, settings: dict[str, Any]) -> dict[str, Any] | None:
+    """What a board shows for golf, or None when nobody is playing."""
+    cfg = settings.get("golf") or {}
+    now = time.time()
+    if cfg.get("show") is False or not golf_helper_open(uid):
+        return None
+    live = _golf_live[uid]
+    st = live["state"]
+    if not st["sim"] or now - live["active"] > GOLF_IDLE_SECONDS:
+        return None
+    out = {k: st[k] for k in ("club", "to_pin", "pin_wait", "hole_yds", "stroke")}
+    out["layout"] = cfg.get("layout", "split")
+    out["shot"] = None
+    if st["last_shot"]:
+        sh = st["last_shot"]
+        # its age by this server's clock, so the sim PC's and the board's clocks don't matter
+        out["shot"] = {**sh, "id": f"{sh['at']}-{sh['n']}", "age": round(now - live["shot_seen"], 2)}
+    return out
+
+
+def _golf_out(uid: int) -> dict[str, Any]:
+    with db() as c:
+        row = _golf_row(c, uid)
+    live = _golf_live.get(uid) or {}
+    st = live.get("state") or {}
+    return {"sim": row["sim"], "port": row["port"], "linked": row["token_hash"] is not None,
+            "download": GOLF_HELPER.is_file(),
+            "helper": {"open": golf_helper_open(uid), "seen": live.get("seen"),
+                       **{k: st.get(k) for k in ("monitor", "sim", "problem", "to_pin", "version", "last_shot")}}}
+
+
+class GolfIn(BaseModel):
+    sim: str = Field(pattern=r"^(infinite_tees|muni)$")
+    port: int = Field(default=0, ge=0, le=65535)       # 0 = the simulator's usual port
+
+
+@app.get("/api/me/golf")
+def my_golf(uid: int = Depends(current_user)):
+    return _golf_out(uid)
+
+
+@app.put("/api/me/golf")
+def set_golf(body: GolfIn, uid: int = Depends(current_user)):
+    with db() as c:
+        _golf_row(c, uid)
+        c.execute("UPDATE golf SET sim=?, port=? WHERE user_id=?", (body.sim, body.port, uid))
+    return _golf_out(uid)
+
+
+@app.post("/api/me/golf/code")
+def golf_code(uid: int = Depends(current_user)):
+    """A one-time code to type into the helper. Using it replaces a PC linked earlier."""
+    code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    with db() as c:
+        _golf_row(c, uid)
+        c.execute("UPDATE golf SET code_hash=?, code_expires=? WHERE user_id=?",
+                  (_h(code), time.time() + GOLF_CODE_SECONDS, uid))
+    return {"code": code, "minutes": GOLF_CODE_SECONDS // 60}
+
+
+@app.delete("/api/me/golf/link")
+def golf_unlink(uid: int = Depends(current_user)):
+    with db() as c:
+        c.execute("UPDATE golf SET token_hash=NULL, code_hash=NULL WHERE user_id=?", (uid,))
+    _golf_live.pop(uid, None)
+    return _golf_out(uid)
+
+
+class GolfLinkIn(BaseModel):
+    code: str = Field(min_length=4, max_length=16)
+
+
+@app.post("/api/golf/link")
+def golf_link(body: GolfLinkIn, request: Request):
+    """The helper trades the code for a token that can only send golf shots."""
+    ip = request.client.host if request.client else "?"
+    if _throttled("golf:" + ip, limit=15):
+        raise HTTPException(429, "Too many wrong codes. Wait a few minutes.")
+    token = secrets.token_urlsafe(32)
+    code = re.sub(r"[\s-]", "", body.code).upper()
+    with db() as c:
+        cur = c.execute("UPDATE golf SET token_hash=?, code_hash=NULL, code_expires=NULL "
+                        "WHERE code_hash=? AND code_expires>?", (_h(token), _h(code), time.time()))
+        if cur.rowcount != 1:
+            _fail("golf:" + ip)
+            raise HTTPException(404, "That code didn't match. Get a new one in the app and try again.")
+    return {"token": token}
+
+
+@app.post("/api/golf/state")
+def golf_state(body: GolfStateIn, x_golf_token: str = Header(...)):
+    with db() as c:
+        row = c.execute("SELECT * FROM golf WHERE token_hash=?", (_h(x_golf_token),)).fetchone()
+    if not row:
+        raise HTTPException(401, "This PC isn't linked.")
+    now, st = time.time(), body.model_dump(by_alias=True)
+    was = _golf_live.get(row["user_id"]) or {"state": {}, "active": now, "shot_seen": 0.0}
+    old = was["state"]
+    changed = any(st[k] != old.get(k) for k in ("sim", "club", "to_pin", "last_shot"))
+    # a shot already on record when this server (re)starts isn't new
+    new_shot = bool(old) and st["last_shot"] is not None and st["last_shot"] != old.get("last_shot")
+    _golf_live[row["user_id"]] = {"state": st, "seen": now, "active": now if changed else was["active"],
+                                  "shot_seen": now if new_shot else was["shot_seen"]}
+    return {"sim": row["sim"], "port": row["port"]}
+
+
+@app.get("/download/ScoreTimeGolf.exe")
+def golf_download():
+    if not GOLF_HELPER.is_file():
+        raise HTTPException(404, "The golf helper isn't on this server yet. Update the server with deploy/install-server.sh.")
+    return FileResponse(GOLF_HELPER, media_type="application/octet-stream", filename="ScoreTimeGolf.exe")
 
 
 @app.get("/api/geocode")
