@@ -107,6 +107,10 @@ func digits(r Reader, img *image.Gray, gs []glyph, tall int, height float64) str
 	if len(gs) == 0 || len(gs) > 5 {
 		return ""
 	}
+	// a row of ones looks like bars to the recognition, but no other digit is that narrow
+	if !slices.ContainsFunc(gs, func(g glyph) bool { return float64(g.Dx()) > 0.45*float64(tall) }) {
+		return strings.Repeat("1", len(gs))
+	}
 	times := max(2, (5+len(gs))/len(gs))
 	gap := max(2, tall/6)
 	pad := tall

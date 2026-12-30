@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -155,6 +156,13 @@ func TestReadPictures(t *testing.T) {
 								}
 								for _, height := range spellHeights {
 									s := spell(r, pic, c, height)
+									v := map[string]string{"shot": fmt.Sprint(w.Stroke), "par": "E"}[c.Name]
+									if c.Name == "par" && w.ToPar != 0 {
+										v = fmt.Sprintf("%+d", w.ToPar)
+									}
+									if s != "" && v != "" && s != v {
+										t.Errorf("%s %s read as %q, not %q", name, c.Name, s, v)
+									}
 									t.Logf("spell %.0f %-8s %-5s %-8s %q", height, name, c.Name, k, s)
 								}
 							}
