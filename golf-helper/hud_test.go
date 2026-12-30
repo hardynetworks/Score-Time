@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -93,6 +94,18 @@ func ocrForTest(t *testing.T) func(*image.Gray) ([]Word, error) {
 	return tesseract
 }
 
+// gridCells is where the launch numbers are: all but the speed's labels stay, every value goes.
+func gridCells(ws []Word) []Cell {
+	var h HUD
+	labels := slices.DeleteFunc(slices.Clone(ws), func(w Word) bool { return strings.ContainsAny(w.Text, "0123456789") })
+	for _, l := range labels {
+		if strings.EqualFold(l.Text, "BALL") {
+			labels = append(labels, Word{"1.0", l.X, l.Y + 2*l.H, l.W, l.H})
+		}
+	}
+	return ParseRight(labels, &h)
+}
+
 func TestReadPictures(t *testing.T) {
 	ocr := ocrForTest(t)
 	want := map[string]HUD{
@@ -109,11 +122,34 @@ func TestReadPictures(t *testing.T) {
 			t.Errorf("%s\n got %+v\nwant %+v (%v)", name, h, w, err)
 			top, right, club := hudAreas(img.Rect)
 			for _, a := range []image.Rectangle{top, right, club} {
-				ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
+				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
 				t.Logf("%q", rows(ws))
 			}
 		}
 	}
+	t.Run("SecondLooks", func(t *testing.T) { // each way must read most values by itself
+		for way, l := range looks {
+			for name, w := range want {
+				img := load(t, filepath.Join("testdata", name+".png"))
+				r := pictureReader{img, ocr}
+				top, right, _ := hudAreas(img.Rect)
+				for i, a := range []image.Rectangle{top, right} {
+					pic, ws, _ := readArea(r, a, img.Rect.Dy())
+					var got HUD
+					var cells []Cell
+					if i == 0 { // drop the values, so all of them count as missed
+						cells = ParseTop(slices.DeleteFunc(ws, func(w Word) bool { return w.cy() < float64(pic.Rect.Dy())*0.36 }), &got)
+					} else if w.Total > 0 {
+						cells = gridCells(ws)
+					}
+					for _, c := range cells {
+						s := look(r, pic, c, way)
+						t.Logf("%-14s %-8s %-6s %-14q %v", l.name, name, c.Name, s, got.set(c.Name, strings.ReplaceAll(s, " ", "")))
+					}
+				}
+			}
+		}
+	})
 	// extra pictures to look at by hand
 	files, _ := filepath.Glob(filepath.Join(os.Getenv("HUD_PICTURES"), "*.png"))
 	if os.Getenv("HUD_PICTURES") != "" {
@@ -123,7 +159,7 @@ func TestReadPictures(t *testing.T) {
 			t.Logf("%s: %+v %v", f, h, err)
 			top, right, club := hudAreas(img.Rect)
 			for _, a := range []image.Rectangle{top, right, club} {
-				ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
+				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
 				t.Logf("   %q", rows(ws))
 			}
 		}

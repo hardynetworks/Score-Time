@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -31,12 +32,8 @@ func hudAreas(s image.Rectangle) (top, right, club image.Rectangle) {
 	return top.Intersect(s), right.Intersect(s), club.Intersect(s)
 }
 
-// enlarge brings small screens up to the text size the recognition likes.
-func enlarge(g *image.Gray, screenH int) *image.Gray {
-	f := math.Min(3, 2160/float64(screenH))
-	if f < 1.2 {
-		return g
-	}
+// enlarge resizes by f, smoothly.
+func enlarge(g *image.Gray, f float64) *image.Gray {
 	sw, sh := g.Rect.Dx(), g.Rect.Dy()
 	w, h := int(float64(sw)*f), int(float64(sh)*f)
 	out := image.NewGray(image.Rect(0, 0, w, h))
@@ -56,30 +53,101 @@ func enlarge(g *image.Gray, screenH int) *image.Gray {
 	return out
 }
 
-func readArea(r Reader, a image.Rectangle, screenH int) ([]Word, error) {
+// textScale brings small screens up to the text size the recognition likes.
+func textScale(screenH int) float64 {
+	if f := math.Min(3, 2160/float64(screenH)); f >= 1.2 {
+		return f
+	}
+	return 1
+}
+
+// readArea reads part of the screen. The picture it returns is the one the words' places are in.
+func readArea(r Reader, a image.Rectangle, screenH int) (*image.Gray, []Word, error) {
 	img, err := r.Capture(a)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return r.Read(enlarge(img, screenH))
+	if f := textScale(screenH); f != 1 {
+		img = enlarge(img, f)
+	}
+	ws, err := r.Read(img)
+	return img, ws, err
+}
+
+// looks are ways to show one value to the text recognition again when it skipped it.
+var looks = []struct {
+	name     string
+	size     float64
+	contrast bool // black on white, with the background flattened
+}{
+	{"contrast", 1, true}, {"contrast small", 0.6, true}, {"plain", 1, false}, {"contrast big", 1.6, true}, {"plain small", 0.6, false},
+}
+
+// look cuts one value out of the picture, gives it some room, and reads it.
+func look(r Reader, img *image.Gray, c Cell, way int) string {
+	a := image.Rect(int(c.X0), int(c.Y0), int(c.X1), int(c.Y1)).Intersect(img.Rect)
+	if a.Dx() < 8 || a.Dy() < 8 {
+		return ""
+	}
+	l := looks[way]
+	pad := a.Dy()
+	out := image.NewGray(image.Rect(0, 0, a.Dx()+2*pad, a.Dy()+2*pad))
+	lo, hi := uint8(255), uint8(0)
+	for y := a.Min.Y; y < a.Max.Y; y++ {
+		for x := a.Min.X; x < a.Max.X; x++ {
+			v := img.GrayAt(x, y).Y
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	for i := range out.Pix {
+		out.Pix[i] = lo
+	}
+	for y := 0; y < a.Dy(); y++ {
+		copy(out.Pix[(y+pad)*out.Stride+pad:], img.Pix[(y+a.Min.Y)*img.Stride+a.Min.X:][:a.Dx()])
+	}
+	if l.contrast {
+		from, to := float64(lo)+0.35*float64(hi-lo), float64(lo)+0.85*float64(hi-lo)+1
+		for i, v := range out.Pix {
+			out.Pix[i] = uint8(255 * (1 - math.Min(1, math.Max(0, (float64(v)-from)/(to-from)))))
+		}
+	}
+	if l.size != 1 {
+		out = enlarge(out, l.size)
+	}
+	ws, err := r.Read(out)
+	if err != nil {
+		return ""
+	}
+	return strings.Join(rows(ws), "")
 }
 
 // readHUD reads one screen. It stops after the top panel when that isn't Muni Golf's.
 func readHUD(r Reader, s image.Rectangle) (HUD, error) {
 	var h HUD
+	again := func(img *image.Gray, missed []Cell) {
+		for _, c := range missed {
+			for way := range looks {
+				if h.set(c.Name, strings.ReplaceAll(look(r, img, c, way), " ", "")) {
+					break
+				}
+			}
+		}
+	}
 	top, right, club := hudAreas(s)
-	ws, err := readArea(r, top, s.Dy())
+	img, ws, err := readArea(r, top, s.Dy())
 	if err != nil {
 		return h, err
 	}
-	if ParseTop(ws, &h); !h.Found {
+	missed := ParseTop(ws, &h)
+	if !h.Found {
 		return h, nil
 	}
-	if ws, err = readArea(r, right, s.Dy()); err != nil {
+	again(img, missed)
+	if img, ws, err = readArea(r, right, s.Dy()); err != nil {
 		return h, err
 	}
-	ParseRight(ws, &h)
-	if ws, err = readArea(r, club, s.Dy()); err != nil {
+	again(img, ParseRight(ws, &h))
+	if _, ws, err = readArea(r, club, s.Dy()); err != nil {
 		return h, err
 	}
 	ParseClub(ws, &h)
@@ -244,7 +312,7 @@ func (w *Watcher) Saw(h HUD) {
 			set(true)
 		}
 		// Launch numbers: a new shot changes nearly all of them at once, a misread only one.
-		if cur := [3]float64{h.Speed, h.Carry, h.Total}; h.Panel && p.Panel && cur == [3]float64{p.Speed, p.Carry, p.Total} {
+		if cur := [3]float64{h.Speed, h.Carry, h.Total}; h.Panel && p.Panel && (h.Speed == 0 || h.Total > 0) && cur == [3]float64{p.Speed, p.Carry, p.Total} {
 			differs := 0
 			for i := range cur {
 				if cur[i] != w.panel[i] {

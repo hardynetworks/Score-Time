@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type HUD struct {
 var (
 	reFeet  = regexp.MustCompile(`^(\d{1,3})['’‘′´` + "`" + `](\d{1,2})?`)
 	reYards = regexp.MustCompile(`^([\dOIL]{1,4}(?:[.,·]\d)?)([A-Z]+)$`)
+	reFar   = regexp.MustCompile(`^\d{3}[.,·]\d$`)
 	reNum   = regexp.MustCompile(`^(\d{1,4})[.,·]?(\d)?`)
 	rePar   = regexp.MustCompile(`^([+\-–—−])(\d{1,2})$`)
 	reHole  = regexp.MustCompile(`(?i)H[o0][l1t]e\s*(\d{1,2})\b.*?P[ao]r\s*(\d)\b(?:\D*(\d{2,3})\s*[YV])?`)
@@ -42,12 +44,20 @@ var (
 	digitOf = strings.NewReplacer("O", "0", "o", "0", "Q", "0", "l", "1", "I", "1", "|", "1", "S", "5", "B", "8", "Z", "2")
 )
 
+// Cell is where a value should be when it wasn't read, so that spot can be looked at again.
+type Cell struct {
+	Name           string
+	X0, Y0, X1, Y1 float64
+}
+
 // ParseTop reads the panel in the top left corner: values with their labels underneath.
-func ParseTop(ws []Word, h *HUD) {
+// It returns the values it couldn't read.
+func ParseTop(ws []Word, h *HUD) []Cell {
 	type col struct {
 		name string
 		x, y float64
 		h    float64
+		w    float64
 	}
 	var cols []col
 	for i, w := range ws {
@@ -64,18 +74,18 @@ func ParseTop(ws []Word, h *HUD) {
 		switch {
 		case t == "TO" && after("PIN") != nil:
 			p := after("PIN")
-			cols = append(cols, col{"pin", (w.X + p.X + p.W) / 2, w.Y, w.H})
+			cols = append(cols, col{"pin", (w.X + p.X + p.W) / 2, w.Y, w.H, p.X + p.W - w.X})
 		case t == "TO" && after("PAR") != nil:
 			p := after("PAR")
-			cols = append(cols, col{"par", (w.X + p.X + p.W) / 2, w.Y, w.H})
+			cols = append(cols, col{"par", (w.X + p.X + p.W) / 2, w.Y, w.H, p.X + p.W - w.X})
 		case t == "TOPIN":
-			cols = append(cols, col{"pin", w.cx(), w.Y, w.H})
+			cols = append(cols, col{"pin", w.cx(), w.Y, w.H, w.W})
 		case t == "TOPAR":
-			cols = append(cols, col{"par", w.cx(), w.Y, w.H})
+			cols = append(cols, col{"par", w.cx(), w.Y, w.H, w.W})
 		case t == "SHOT":
-			cols = append(cols, col{"shot", w.cx(), w.Y, w.H})
+			cols = append(cols, col{"shot", w.cx(), w.Y, w.H, w.W})
 		case strings.HasPrefix(t, "ELEV"):
-			cols = append(cols, col{"elev", w.cx(), w.Y, w.H})
+			cols = append(cols, col{"elev", w.cx(), w.Y, w.H, w.W})
 		}
 	}
 	pin := -1
@@ -85,7 +95,7 @@ func ParseTop(ws []Word, h *HUD) {
 		}
 	}
 	if pin < 0 {
-		return
+		return nil
 	}
 	h.Found = true
 	vals := map[string]string{}
@@ -105,26 +115,62 @@ func ParseTop(ws []Word, h *HUD) {
 			vals[cols[best].name] += w.Text
 		}
 	}
-	if v, ok := yards(vals["pin"]); ok && v < 1000 {
-		h.ToPin = v
+	var missed []Cell
+	for _, c := range cols {
+		if c.name == "elev" || h.set(c.name, vals[c.name]) {
+			continue
+		}
+		x0, x1 := c.x-6*c.h, c.x+6*c.h // up to the labels next to it
+		for _, o := range cols {
+			if o.x < c.x {
+				x0 = math.Max(x0, o.x+o.w/2)
+			} else if o.x > c.x {
+				x1 = math.Min(x1, o.x-o.w/2)
+			}
+		}
+		if c.name != "pin" { // short, with the player's name or the distance close by
+			x0, x1 = c.x-c.w/2, c.x+c.w/2
+		}
+		missed = append(missed, Cell{c.name, x0, c.y - 3.6*c.h, x1, c.y - 0.15*c.h})
 	}
-	if v := vals["shot"]; v != "" {
+	return missed
+}
+
+// set fills in one value from its text, and says whether the text made sense.
+func (h *HUD) set(name, v string) bool {
+	switch name {
+	case "pin":
+		y, ok := yards(v)
+		if ok && y < 1000 {
+			h.ToPin = y
+			return true
+		}
+	case "shot":
 		if v = digitOf.Replace(v); reShot.MatchString(v) {
 			h.Stroke, _ = strconv.Atoi(v)
+			return true
 		}
-	}
-	switch v := vals["par"]; {
-	case strings.HasSuffix(v, "E") && len(v) <= 2:
-		h.ToParOK = true
-	default:
+	case "par":
+		if strings.HasSuffix(v, "E") && len(v) <= 2 {
+			h.ToPar, h.ToParOK = 0, true
+			return true
+		}
 		if m := rePar.FindStringSubmatch(v); m != nil {
 			h.ToPar, _ = strconv.Atoi(m[2])
 			if m[1] != "+" {
 				h.ToPar = -h.ToPar
 			}
 			h.ToParOK = true
+			return true
 		}
+	case "speed", "carry", "total":
+		n, ok := decimal(v)
+		if ok {
+			*map[string]*float64{"speed": &h.Speed, "carry": &h.Carry, "total": &h.Total}[name] = n
+		}
+		return ok
 	}
+	return false
 }
 
 // yards reads "433.0YDS", or 29'8" on the green. Muni always writes one decimal, so a
@@ -139,7 +185,11 @@ func yards(s string) (float64, bool) {
 	up := strings.ToUpper(s)
 	// The unit is tiny and gets misread ("vos"), so any letters count as one. A number with
 	// inch marks or nothing after it could be feet with a lost foot mark: leave it out.
+	// From 100 on it can't be a putt.
 	m := reYards.FindStringSubmatch(up)
+	if m == nil && reFar.MatchString(up) {
+		m = []string{"", up, ""}
+	}
 	if m == nil {
 		return 0, false
 	}
@@ -165,8 +215,8 @@ func decimal(s string) (float64, bool) {
 }
 
 // ParseRight reads the launch numbers (labels with values underneath) and the line with the
-// hole, par and length above the map.
-func ParseRight(ws []Word, h *HUD) {
+// hole, par and length above the map. It returns the launch numbers it couldn't read.
+func ParseRight(ws []Word, h *HUD) []Cell {
 	next := func(w Word, s string, dir float64) bool {
 		for _, o := range ws {
 			gap := o.X - (w.X + w.W)
@@ -179,7 +229,53 @@ func ParseRight(ws []Word, h *HUD) {
 		}
 		return false
 	}
-	below := func(l Word) (float64, bool) {
+	// The three labels, and the rest of the grid to work out where one is that wasn't read:
+	// BALL SPEED is right of APEX, CARRY right of FACE TO TARGET, TOTAL right of CLUB PATH.
+	label, side := map[string]Word{}, map[string]Word{}
+	var column *Word
+	for i, w := range ws {
+		name, right := "", true
+		switch strings.ToUpper(w.Text) {
+		case "TOTAL":
+			if !next(w, "SPIN", 1) {
+				name = "total"
+			}
+		case "CARRY":
+			if right = !next(w, "RAW", -1); right {
+				name = "carry"
+			}
+		case "BALL":
+			if right = next(w, "SPEED", 1); right {
+				name = "speed"
+			}
+		case "APEX":
+			side["speed"], right = w, false
+		case "TARGET":
+			side["carry"], right = w, false
+		case "PATH":
+			side["total"], right = w, false
+		default:
+			right = false
+		}
+		if name != "" {
+			label[name] = w
+		}
+		if right {
+			column = &ws[i]
+		}
+	}
+	var missed []Cell
+	read := 0
+	for _, name := range []string{"speed", "carry", "total"} {
+		l, ok := label[name]
+		if !ok {
+			row, found := side[name]
+			if !found || column == nil {
+				continue
+			}
+			l = Word{X: column.X, Y: row.Y, W: column.W, H: row.H}
+		}
+		h.Panel = true
 		var vals []Word
 		for _, w := range ws {
 			if d := w.cy() - l.cy(); d > 0.6*l.H && d < 3.2*l.H && w.X > l.X-2.5*l.H && w.X < l.X+7*l.H {
@@ -187,31 +283,14 @@ func ParseRight(ws []Word, h *HUD) {
 			}
 		}
 		sort.Slice(vals, func(a, b int) bool { return vals[a].X < vals[b].X })
-		for _, w := range vals {
-			if v, ok := decimal(w.Text); ok {
-				return v, true
-			}
+		if slices.ContainsFunc(vals, func(w Word) bool { return h.set(name, w.Text) }) {
+			read++
+		} else {
+			missed = append(missed, Cell{name, l.X - l.H, l.Y + 1.15*l.H, l.X + 8*l.H, l.Y + 4*l.H})
 		}
-		return 0, false
 	}
-	for _, w := range ws {
-		switch strings.ToUpper(w.Text) {
-		case "TOTAL":
-			if !next(w, "SPIN", 1) {
-				h.Panel = true
-				h.Total, _ = below(w)
-			}
-		case "CARRY":
-			if !next(w, "RAW", -1) {
-				h.Panel = true
-				h.Carry, _ = below(w)
-			}
-		case "BALL":
-			if next(w, "SPEED", 1) {
-				h.Panel = true
-				h.Speed, _ = below(w)
-			}
-		}
+	if read == 0 { // no shot yet: they all show "--"
+		missed = nil
 	}
 	for _, row := range rows(ws) {
 		if m := reHole.FindStringSubmatch(row); m != nil {
@@ -223,6 +302,7 @@ func ParseRight(ws []Word, h *HUD) {
 			}
 		}
 	}
+	return missed
 }
 
 // ParseClub reads the club panel in the bottom left corner.
