@@ -82,9 +82,11 @@ var looks = []struct {
 	repeat   int
 	contrast bool // black on white, with the background flattened
 }{
-	{"4x contrast", 1, 4, true}, {"4x contrast small", 0.6, 4, true}, {"8x contrast", 0.8, 8, true}, {"4x plain", 1, 4, false},
-	{"contrast", 1, 1, true}, {"contrast small", 0.6, 1, true}, {"4x contrast big", 1.5, 4, true},
+	{"4x contrast small", 0.6, 4, true}, {"4x plain", 1, 4, false}, {"contrast", 1, 1, true},
 }
+
+// spellHeights are the character heights, in pixels, to try short values at.
+var spellHeights = []float64{32, 24, 48}
 
 // look cuts one value out of the picture, gives it some room, and reads it. It returns what was
 // read at each repeat, the most common first.
@@ -94,13 +96,7 @@ func look(r Reader, img *image.Gray, c Cell, way int) []string {
 		return nil
 	}
 	l := looks[way]
-	lo, hi := uint8(255), uint8(0)
-	for y := a.Min.Y; y < a.Max.Y; y++ {
-		for x := a.Min.X; x < a.Max.X; x++ {
-			v := img.GrayAt(x, y).Y
-			lo, hi = min(lo, v), max(hi, v)
-		}
-	}
+	lo, hi := inkRange(img, a)
 	// trim the empty sides
 	ink := image.Rectangle{}
 	for y := a.Min.Y; y < a.Max.Y; y++ {
@@ -167,7 +163,13 @@ func look(r Reader, img *image.Gray, c Cell, way int) []string {
 func readHUD(r Reader, s image.Rectangle) (HUD, error) {
 	var h HUD
 	again := func(img *image.Gray, missed []Cell) {
+	cells:
 		for _, c := range missed {
+			for _, height := range spellHeights {
+				if h.set(c.Name, spell(r, img, c, height)) {
+					continue cells
+				}
+			}
 			for way := range looks {
 				if slices.ContainsFunc(look(r, img, c, way), func(t string) bool { return h.set(c.Name, t) }) {
 					break

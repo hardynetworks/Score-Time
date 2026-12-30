@@ -146,6 +146,19 @@ func TestReadPictures(t *testing.T) {
 						cells = gridCells(ws)
 					}
 					for _, c := range cells {
+						if c.Name == "shot" || c.Name == "par" || c.Name == "pin" {
+							if way == 0 {
+								gs, _ := glyphs(pic, c)
+								k := ""
+								for _, g := range gs {
+									k += string(g.kind)
+								}
+								for _, height := range spellHeights {
+									s := spell(r, pic, c, height)
+									t.Logf("spell %.0f %-8s %-5s %-8s %q", height, name, c.Name, k, s)
+								}
+							}
+						}
 						s := look(r, pic, c, way)
 						t.Logf("%-18s %-8s %-6s %-14q %v", l.name, name, c.Name, s, slices.ContainsFunc(s, func(t string) bool { return got.set(c.Name, t) }))
 					}
