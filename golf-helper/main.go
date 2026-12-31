@@ -19,11 +19,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 var (
-	version       = "1.1"
+	version       = "1.2"
 	defaultServer = "https://score.hardynetworks.net" // set by server/Dockerfile
 )
 
@@ -110,8 +111,12 @@ func main() {
 	flag.Parse()
 
 	in := bufio.NewReader(os.Stdin)
+	var listening, closing atomic.Bool // the Enter key is watched below; it now means close
 	fail := func(format string, a ...any) {
 		fmt.Printf("\n"+format+"\n\nPress Enter to close.", a...)
+		if closing.Store(true); listening.Load() {
+			select {}
+		}
 		in.ReadString('\n')
 		os.Exit(1)
 	}
@@ -220,7 +225,25 @@ func main() {
 	relay := &Relay{Listen: *listen, Target: target, Track: track, Log: logf}
 	errc := make(chan error, 1)
 	go func() { errc <- relay.Run(ctx) }()
-	go watchScreen(ctx, isMuni, screen, logf)
+	pictures := make(chan struct{})
+	listening.Store(true)
+	go func() {
+		for {
+			_, err := in.ReadString('\n')
+			if closing.Load() {
+				os.Exit(1)
+			}
+			if err != nil {
+				listening.Store(false)
+				return
+			}
+			select {
+			case pictures <- struct{}{}:
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}()
+	go watchScreen(ctx, isMuni, screen, pictures, logf)
 	name, _, problem := target()
 	if isMuni() {
 		logf("Set up for Muni Golf. Keep Muni in view: the numbers are read off the screen, on this PC only.")

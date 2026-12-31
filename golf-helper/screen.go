@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -61,17 +64,39 @@ func textScale(screenH int) float64 {
 	return 1
 }
 
+// views are ways to show a whole panel to the recognition. The panels are see-through, so
+// which one works best depends on the scenery behind them.
+var views = []struct {
+	size     float64
+	contrast bool
+}{{1, false}, {1, true}, {0.7, true}, {1.4, false}}
+
 // readArea reads part of the screen. The picture it returns is the one the words' places are in.
-func readArea(r Reader, a image.Rectangle, screenH int) (*image.Gray, []Word, error) {
+func readArea(r Reader, a image.Rectangle, screenH, view int) (*image.Gray, []Word, error) {
 	img, err := r.Capture(a)
 	if err != nil {
 		return nil, nil, err
 	}
-	if f := textScale(screenH); f != 1 {
+	if f := textScale(screenH) * views[view].size; f != 1 {
 		img = enlarge(img, f)
 	}
-	ws, err := r.Read(img)
+	show := img
+	if views[view].contrast {
+		show = blackOnWhite(img, 0.45, 0.85)
+	}
+	ws, err := r.Read(show)
 	return img, ws, err
+}
+
+// blackOnWhite turns bright text dark and everything else white.
+func blackOnWhite(img *image.Gray, from, to float64) *image.Gray {
+	lo, hi := inkRange(img, img.Rect)
+	a, b := float64(lo)+from*float64(hi-lo), float64(lo)+to*float64(hi-lo)+1
+	out := image.NewGray(img.Rect)
+	for i, v := range img.Pix {
+		out.Pix[i] = uint8(255 * (1 - math.Min(1, math.Max(0, (float64(v)-a)/(b-a)))))
+	}
+	return out
 }
 
 // looks are ways to show one value to the text recognition again when it skipped it. Windows
@@ -122,10 +147,7 @@ func look(r Reader, img *image.Gray, c Cell, way int) []string {
 		}
 	}
 	if l.contrast {
-		from, to := float64(lo)+0.35*float64(hi-lo), float64(lo)+0.85*float64(hi-lo)+1
-		for i, v := range out.Pix {
-			out.Pix[i] = uint8(255 * (1 - math.Min(1, math.Max(0, (float64(v)-from)/(to-from)))))
-		}
+		out = blackOnWhite(out, 0.35, 0.85)
 	}
 	if l.size != 1 {
 		out = enlarge(out, l.size)
@@ -160,7 +182,7 @@ func look(r Reader, img *image.Gray, c Cell, way int) []string {
 }
 
 // readHUD reads one screen. It stops after the top panel when that isn't Muni Golf's.
-func readHUD(r Reader, s image.Rectangle) (HUD, error) {
+func readHUD(r Reader, s image.Rectangle, view int) (HUD, error) {
 	var h HUD
 	again := func(img *image.Gray, missed []Cell) {
 	cells:
@@ -178,7 +200,7 @@ func readHUD(r Reader, s image.Rectangle) (HUD, error) {
 		}
 	}
 	top, right, club := hudAreas(s)
-	img, ws, err := readArea(r, top, s.Dy())
+	img, ws, err := readArea(r, top, s.Dy(), view)
 	if err != nil {
 		return h, err
 	}
@@ -187,22 +209,98 @@ func readHUD(r Reader, s image.Rectangle) (HUD, error) {
 		return h, nil
 	}
 	again(img, missed)
-	if img, ws, err = readArea(r, right, s.Dy()); err != nil {
+	if img, ws, err = readArea(r, right, s.Dy(), view); err != nil {
 		return h, err
 	}
 	again(img, ParseRight(ws, &h))
-	if _, ws, err = readArea(r, club, s.Dy()); err != nil {
+	if _, ws, err = readArea(r, club, s.Dy(), view); err != nil {
 		return h, err
 	}
 	ParseClub(ws, &h)
 	return h, nil
 }
 
+// findHUD looks for Muni Golf's panel on each screen, in each view.
+func findHUD(r Reader) (HUD, image.Rectangle, int, error) {
+	var last error
+	for _, s := range r.Screens() {
+		if s.Dy() < 480 {
+			continue
+		}
+		for view := range views {
+			h, err := readHUD(r, s, view)
+			if err == nil && h.Found {
+				return h, s, view, nil
+			}
+			if err != nil {
+				last = err
+			}
+		}
+	}
+	return HUD{}, image.Rectangle{}, 0, last
+}
+
+// describeScreens says what the helper sees where Muni's panel should be.
+func describeScreens(r Reader) []string {
+	var out []string
+	for i, s := range r.Screens() {
+		line := fmt.Sprintf("Screen %d (%dx%d)", i+1, s.Dx(), s.Dy())
+		top, _, _ := hudAreas(s)
+		img, ws, err := readArea(r, top, max(s.Dy(), 480), 0)
+		switch {
+		case err != nil:
+			line += " can't be read: " + err.Error()
+		case blank(img):
+			line += " looks blank to this program. If Muni is on it, set Muni to windowed or borderless instead of full screen."
+		case len(ws) == 0:
+			line += ", top left corner: no text found."
+		default:
+			t := []rune(strings.Join(rows(ws), " / "))
+			line += ", top left corner reads: " + string(t[:min(len(t), 160)])
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func blank(img *image.Gray) bool {
+	lo, hi := inkRange(img, img.Rect)
+	return hi-lo < 8
+}
+
+// savePictures keeps a picture of each screen next to the helper, when the user asks for it.
+func savePictures(r Reader, dir string) ([]string, error) {
+	var out []string
+	for i, s := range r.Screens() {
+		img, err := r.Capture(s)
+		if err != nil {
+			return out, err
+		}
+		name := filepath.Join(dir, fmt.Sprintf("ScoreTimeScreen%d.png", i+1))
+		f, err := os.Create(name)
+		if err != nil {
+			return out, err
+		}
+		err = png.Encode(f, img)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return out, err
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
 // watchScreen reads Muni Golf's numbers off the screen while on() says Muni is the simulator.
-func watchScreen(ctx context.Context, on func() bool, t *Watcher, logf func(string, ...any)) {
+// Each value on save asks for a picture of the screens.
+func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan struct{}, logf func(string, ...any)) {
 	var r Reader
 	var where image.Rectangle // the monitor Muni is on
-	said := ""
+	view := 0
+	said, told := "", false
+	var searching time.Time
 	say := func(s string) {
 		if s != said && s != "" {
 			logf("%s", s)
@@ -224,16 +322,13 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, logf func(stri
 					where = image.Rectangle{}
 				}
 				if !where.Empty() {
-					h, err = readHUD(r, where)
+					h, err = readHUD(r, where, view)
 				}
-				if err == nil && !h.Found {
-					for _, s := range r.Screens() {
-						if s != where && s.Dy() >= 480 {
-							if h, err = readHUD(r, s); err == nil && h.Found {
-								where = s
-								break
-							}
-						}
+				if !h.Found {
+					var s image.Rectangle
+					var v int
+					if h, s, v, err = findHUD(r); h.Found {
+						where, view = s, v
 					}
 				}
 				if h.Found {
@@ -241,17 +336,50 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, logf func(stri
 				}
 				t.Saw(h)
 			}
-			if err != nil {
+			switch {
+			case err != nil:
 				t.Fail("Can't read the screen: " + err.Error() + ".")
 				say("Can't read the screen: " + err.Error() + ".")
-			} else if t.Playing() {
+			case t.Playing():
 				say("Reading Muni Golf from the screen. Ready to play.")
-			} else {
+				searching = time.Time{}
+			default:
 				say("Looking for Muni Golf on the screen. Start a round, and keep it in view.")
+				if searching.IsZero() {
+					searching = time.Now()
+				} else if !told && time.Since(searching) > 20*time.Second {
+					told = true
+					logf("Still looking. This is what I can see:")
+					for _, l := range describeScreens(r) {
+						logf("  %s", l)
+					}
+					logf("If you're in a round, press Enter here to save a picture of the screen that can be used to fix this.")
+				}
 			}
 		}
 		select {
 		case <-ctx.Done():
+		case <-save:
+			if r == nil || !on() {
+				continue
+			}
+			logf("Saving a picture in 5 seconds. Click on Muni so nothing covers it.")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+			dir := "."
+			if exe, err := os.Executable(); err == nil {
+				dir = filepath.Dir(exe)
+			}
+			names, err := savePictures(r, dir)
+			if err != nil {
+				logf("Couldn't save the picture: %v", err)
+			}
+			for _, n := range names {
+				logf("Saved %s (only on this PC).", n)
+			}
 		case <-time.After(wait):
 		}
 	}

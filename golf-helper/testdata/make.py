@@ -1,4 +1,4 @@
-"""Draws pretend Muni Golf screens for the text recognition tests (python3 make.py FONT.ttf).
+"""Draws pretend Muni Golf screens for the text recognition tests (python3 make.py Rajdhani.ttf ChakraPetch.ttf).
 Layout from photos of the real thing; names and scenery are made up."""
 import sys
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -38,3 +38,22 @@ putt = {"APEX": "0.0", "RAW CARRY": "0.0", "BALL SPEED": "6.1", "TOTAL SPIN": "2
 screen("putt1.png", [("E", ""), ("3", ""), ("7' 3\"", ""), ("0' 1\"", "")], putt, "Hole 2 · Par 3 · 165 YDS", "Putter")
 screen("putt2.png", [("-1", ""), ("4", ""), ("41' 11\"", ""), ("1' 0\"", "")], putt, "Hole 18 · Par 5 · 530 YDS", "Putter")
 screen("putt3.png", [("+12", ""), ("2", ""), ("16' 5\"", ""), ("0' 4\"", "")], putt, "Hole 11 · Par 4 · 402 YDS", "Putter", (3840, 2160))
+
+
+def bar(name, font, vals, panel=(78, 82, 108), text=(206, 204, 236), size=(W, H)):
+    """Only the top panel, see-through and low in contrast, with arrows and no player name."""
+    global F
+    old, F = F, lambda n: ImageFont.truetype(font, n)
+    im = Image.new("RGB", (W, H)); d = ImageDraw.Draw(im)
+    for y in range(H): d.line((0, y, W, y), fill=(20 + y // 9, 105 + y // 9, 250))
+    d.rounded_rectangle((14, 14, 420, 78), 8, fill=panel)
+    for cx, (v, u), l in zip((60, 136, 238, 356), vals, ("TO PAR", "SHOT", "TO PIN", "ELEVATION")):
+        w = d.textlength(v, F(30)) + (5 + d.textlength(u, F(17)) if u else 0); x = cx - w / 2
+        if l == "ELEVATION": d.line((x - 8, 22, x - 8, 44), fill=(140, 200, 120), width=2); d.line((x - 13, 38, x - 8, 44, x - 3, 38), fill=(140, 200, 120), width=2)
+        d.text((x, 15), v, font=F(30), fill=text)
+        if u: d.text((x + d.textlength(v, F(30)) + 5, 28), u, font=F(17), fill=text)
+        d.text((cx, 52), l, font=F(16), fill=tuple(c - 25 for c in text), anchor="ma")
+    im.resize(size, Image.LANCZOS).quantize(64).save(name); F = old
+for i, f in enumerate(sys.argv[1:]):
+    bar(f"bar{i + 1}.png", f, [("E", ""), ("2", ""), ("351.2", "YDS"), ("1.1", "YDS")])
+bar("bar3.png", sys.argv[1], [("-1", ""), ("3", ""), ("128.7", "YDS"), ("4.0", "YDS")], (120, 125, 150), (225, 222, 245), (1280, 720))
