@@ -676,7 +676,7 @@ function kickoffBuf(al, t, logos = true) {
   confetti(b, [ca, ch, C.LIVE, C.W], t, 2.1, 7, 70); return b; }
 // ---- golf simulator mode (same as device/scoretime/golf.py) ----
 const GF = { GREY: [120, 120, 120], YEL: [255, 210, 0], RED: [235, 30, 30], PIN: [60, 230, 90], CYAN: [70, 200, 255], TURF: [0, 85, 28], TURF2: [0, 110, 36],
-  GREEN: [40, 190, 70], LINE: [45, 45, 45], FLIGHT: 2.8, RESULT: 3, PUTT: 2.2, HOLE: 3.4, SWAP: 8, FEET: 40 };
+  GREEN: [40, 190, 70], LINE: [45, 45, 45], FLIGHT: 1.6, RESULT: 3, PUTT: 1.4, HOLE: 3.4, SWAP: 8, FEET: 40 };
 const GF_CLUBS = { DR: "DRIVER", PT: "PUTTER", PW: "P WEDGE", GW: "G WEDGE", AW: "A WEDGE", SW: "S WEDGE", LW: "L WEDGE" };
 const gfR = v => Math.floor(v + 0.5);
 function gfClub(c) { c = (c || "").toUpperCase(); if (GF_CLUBS[c]) return GF_CLUBS[c];
@@ -729,13 +729,13 @@ function gfFlight(sh, t) {
   const yd = u <= 1 ? carry * u : carry + (total - carry) * (1 - (1 - (u - 1) / 0.35) ** 2), n = String(u >= 1.35 ? gfR(yd) : Math.floor(yd));
   const long = xc - x0 >= 90, cx = long ? gfR((x0 + xc) / 2) - 9 : xe < 105 ? 150 : 40, nw = tw(n, 2);
   text(b, cx - (nw >> 1), long ? 11 : 2, n, C.W, 2); text(b, cx + nw - (nw >> 1) + 3, long ? 18 : 9, "YD", GF.GREY); return b; }
-function gfResult(g, sh, t) {
+function gfResult(sh, t) {
   const b = makeBuf(192), n = String(gfR(sh.total)); text(b, 8, 5, n, t < 0.8 && Math.floor(t * 6) % 2 === 0 ? GF.YEL : C.W, 3); text(b, 8 + tw(n, 3) + 4, 5, "YDS", GF.GREY, 2);
-  if (t > 0.3) { const [pn, u] = gfPin(g); text(b, 110, 3, gfClub(sh.club) || "NICE SHOT", GF.GREY); text(b, 110, 13, `CARRY ${gfR(sh.carry)}`, GF.CYAN);
-    text(b, 110, 23, g.to_pin && !g.pin_wait ? `${pn} ${u === "FT" ? "FT " : ""}TO PIN` : `${gfR(sh.speed)} MPH`, GF.PIN); }
+  if (t > 0.3) { text(b, 110, 3, gfClub(sh.club) || "NICE SHOT", GF.GREY); text(b, 110, 13, `CARRY ${gfR(sh.carry)}`, GF.CYAN);
+    text(b, 110, 23, `${gfR(sh.speed)} MPH`, GF.PIN); }
   return b; }
 function gfPutt(sh, t) {
-  const W = 192, b = makeBuf(W), k = 1 - (1 - Math.min(1, t / 1.6)) ** 2, feet = sh.total * 3, pin = (+sh.from || 0) * 3, scale = 150 / Math.max(feet, pin, 1);
+  const W = 192, b = makeBuf(W), k = 1 - (1 - Math.min(1, t / 1.1)) ** 2, feet = sh.total * 3, pin = (+sh.from || 0) * 3, scale = 150 / Math.max(feet, pin, 1);
   rect(b, 0, 26, W - 1, 31, [25, 130, 48]);
   if (pin) { const xp = gfR(20 + pin * scale); rect(b, xp - 3, 26, xp + 3, 28, [0, 0, 0]); gfFlag(b, xp, 26, 20, t); }
   const x = gfR(20 + feet * k * scale), n = String(gfR(feet * k)); for (let q = 22; q < x; q += 5) gfPx(b, q, 25, dimC(GF.YEL, 0.4));
@@ -748,7 +748,9 @@ function gfHole(diff, t) {
 function gfSeconds(sh) { return sh.putt ? GF.PUTT : GF.FLIGHT + GF.RESULT; }
 function golfBuf(g, shotT, nowS, holeT = null) {
   const sh = g.shot;
-  if (sh && shotT != null && shotT < gfSeconds(sh)) return sh.putt ? gfPutt(sh, shotT) : shotT < GF.FLIGHT ? gfFlight(sh, shotT) : gfResult(g, sh, shotT - GF.FLIGHT);
+  if (sh && shotT != null && shotT < gfSeconds(sh)) {
+    if (sh.putt) return gfPutt(sh, shotT); if (shotT < GF.FLIGHT) return gfFlight(sh, shotT);
+    if (g.pin_wait || !g.to_pin) return gfResult(sh, shotT - GF.FLIGHT); }
   if (g.hole_result && holeT != null && holeT < GF.HOLE) return gfHole(g.hole_result.diff, holeT);
   if (!g.to_pin) return gfRange(g, sh);
   return g.layout === "map" || (g.layout === "both" && Math.floor(nowS / GF.SWAP) % 2) ? gfMap(g, sh) : gfSplit(g, sh); }

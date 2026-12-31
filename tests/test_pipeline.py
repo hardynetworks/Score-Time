@@ -1480,6 +1480,16 @@ def test_golf_link_and_feed(monkeypatch):
     assert g["shot"]["total"] == 287 and g["shot"]["from"] == 412 and g["shot"]["age"] < 2 and g["pin_wait"]
     assert (g["hole"], g["par"], g["hole_result"]["diff"]) == (1, 4, -1) and g["hole_result"]["age"] < 2
     assert phone.get("/api/me/golf").json()["helper"]["sim"] is True
+    # the board's question is held until something changes, and answered right away then
+    import threading
+    t0 = time.monotonic()
+    assert board.get(f"/api/device/golf?since={g['seq']}&wait=0.3", headers=h).json()["golf"]["seq"] == g["seq"]
+    assert time.monotonic() - t0 >= 0.3
+    threading.Timer(0.3, lambda: pc.post("/api/golf/state", json={**st, "to_pin": 125}, headers=t)).start()
+    t0 = time.monotonic()
+    new = board.get(f"/api/device/golf?since={g['seq']}&wait=10", headers=h).json()["golf"]
+    assert new["to_pin"] == 125 and new["seq"] > g["seq"] and time.monotonic() - t0 < 2
+    assert board.get("/api/device/golf?since=1&wait=10", headers=h).json()["golf"]["to_pin"] == 125
     # the same report again doesn't restart the shot
     pc.post("/api/golf/state", json=st, headers=t)
     assert golf()["shot"]["id"] == g["shot"]["id"] and golf()["shot"]["age"] >= g["shot"]["age"]
@@ -1546,7 +1556,7 @@ def test_golf_screens_match_browser():
     import subprocess
     from scoretime import golf
     cases = [(dict(g, layout=lay), t, now) for g in GOLF_STATES for lay in ("split", "map", "both")
-             for t in (None, 0, 0.7, 1.9, 2.75, 3.0, 4.5) for now in (3, 11)]
+             for t in (None, 0, 0.7, 1.3, 1.55, 1.8, 3.0, 4.5) for now in (3, 11)]
     cases += [(g, None, 3, t) for g in cases_with_result() for t in (0, 0.4, 1.3, 2.6, 3.5)]
     cases = [(*c, None)[:4] for c in cases]
     imgs = [golf.screen(g, t, now, hole_t=ht) for g, t, now, ht in cases]

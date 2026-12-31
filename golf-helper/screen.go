@@ -182,7 +182,9 @@ func look(r Reader, img *image.Gray, c Cell, way int) []string {
 }
 
 // readHUD reads one screen. It stops after the top panel when that isn't Muni Golf's.
-func readHUD(r Reader, s image.Rectangle, view int) (HUD, error) {
+// last, when there is one, is the reading before: the club panel then only gets read when the
+// stroke or distance changed or it's time to (fresh).
+func readHUD(r Reader, s image.Rectangle, view int, last *HUD, fresh bool) (HUD, error) {
 	var h HUD
 	again := func(img *image.Gray, missed []Cell) {
 	cells:
@@ -213,6 +215,10 @@ func readHUD(r Reader, s image.Rectangle, view int) (HUD, error) {
 		return h, err
 	}
 	again(img, ParseRight(ws, &h))
+	if last != nil && !fresh && last.Club != "" && last.Stroke == h.Stroke && last.ToPin == h.ToPin {
+		h.Club = last.Club
+		return h, nil
+	}
 	if _, ws, err = readArea(r, club, s.Dy(), view); err != nil {
 		return h, err
 	}
@@ -228,7 +234,7 @@ func findHUD(r Reader) (best HUD, on image.Rectangle, with int, err error) {
 			continue
 		}
 		for view := range views {
-			h, e := readHUD(r, s, view)
+			h, e := readHUD(r, s, view, nil, true)
 			if e != nil {
 				err = e
 				continue
@@ -306,6 +312,8 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan st
 	var r Reader
 	var where image.Rectangle // the monitor Muni is on
 	view, poor := 0, 0
+	var last HUD
+	var clubAt time.Time
 	said, told := "", false
 	var searching time.Time
 	say := func(s string) {
@@ -329,14 +337,17 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan st
 					where = image.Rectangle{}
 				}
 				if !where.Empty() {
-					h, err = readHUD(r, where, view)
+					fresh := time.Since(clubAt) > 1500*time.Millisecond
+					if h, err = readHUD(r, where, view, &last, fresh); fresh {
+						clubAt = time.Now()
+					}
 				}
 				if h.Found && h.ToPin == 0 {
 					poor++
 				} else {
 					poor = 0
 				}
-				if !h.Found || poor == 5 { // the scenery behind the panel changes: try the other views
+				if !h.Found || poor == 10 { // the scenery behind the panel changes: try the other views
 					var s image.Rectangle
 					var v int
 					if h, s, v, err = findHUD(r); h.Found {
@@ -344,8 +355,12 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan st
 					}
 				}
 				if h.Found {
-					wait = 600 * time.Millisecond
+					wait = 200 * time.Millisecond
+					if h != last { // something is new: read again right away to be sure of it
+						wait = 60 * time.Millisecond
+					}
 				}
+				last = h
 				t.Saw(h)
 			}
 			switch {
@@ -407,6 +422,7 @@ type Watcher struct {
 	seen     time.Time
 	panel    [3]float64 // speed, carry, total of the last shot
 	hasPanel bool       // panel holds a baseline
+	same     int        // readings in a row with these launch numbers
 	shots    int
 
 	strokeAt time.Time // when the stroke number last changed, and what it was like before
@@ -497,6 +513,7 @@ func (w *Watcher) Saw(h HUD) {
 		}
 		// Launch numbers: a new shot changes nearly all of them at once, a misread only one.
 		if cur := [3]float64{h.Speed, h.Carry, h.Total}; h.Panel && p.Panel && (h.Speed == 0 || h.Total > 0) && cur == [3]float64{p.Speed, p.Carry, p.Total} {
+			w.same++
 			differs := 0
 			for i := range cur {
 				if cur[i] != w.panel[i] {
@@ -505,6 +522,14 @@ func (w *Watcher) Saw(h HUD) {
 			}
 			if !w.hasPanel {
 				w.panel, w.hasPanel = cur, true
+			} else if last := s.LastShot; differs > 0 && last != nil && h.Speed > 0 && h.Speed == last.Speed && now.Sub(w.shotAt) < 20*time.Second {
+				// same ball speed: the numbers of that shot were still counting up
+				if w.same >= 3 {
+					sh := *last
+					sh.Carry, sh.Total = math.Min(h.Carry, h.Total), h.Total
+					s.LastShot, w.panel = &sh, cur
+					set(true)
+				}
 			} else if differs >= 2 {
 				w.panel = cur
 				if h.Total > 0 && h.Speed > 0 {
@@ -522,6 +547,8 @@ func (w *Watcher) Saw(h HUD) {
 					set(true)
 				}
 			}
+		} else {
+			w.same = 0
 		}
 		if changed {
 			s.Activity = now.UnixMilli()

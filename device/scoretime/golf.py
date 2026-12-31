@@ -23,9 +23,9 @@ CYAN = (70, 200, 255)
 TURF, TURF2, GREEN = (0, 85, 28), (0, 110, 36), (40, 190, 70)
 LINE = (45, 45, 45)
 
-FLIGHT_SECONDS = 2.8          # ball in the air and rolling out
-RESULT_SECONDS = 3.0          # the distance on its own
-PUTT_SECONDS = 2.2
+FLIGHT_SECONDS = 1.6          # ball in the air and rolling out
+RESULT_SECONDS = 3.0          # the distance on its own, until the new yards to the pin are in
+PUTT_SECONDS = 1.4
 HOLE_SECONDS = 3.4           # BIRDIE!
 SWAP_SECONDS = 8              # layout "both": split and hole map take turns
 PUTTS_IN_FEET = 40            # with the putter in hand, distances under this many yards show in feet
@@ -223,19 +223,15 @@ def _flight(sh, t, w):
     return img
 
 
-def _result(g, sh, t, w):
+def _result(sh, t, w):
     img = Image.new("RGB", (w, H))
     flash = t < 0.8 and int(t * 6) % 2 == 0
     n = str(_r(sh["total"]))
     e = draw_text(img, 8, 5, n, YELLOW if flash else WHITE, 3)
     draw_text(img, e + 4, 5, "YDS", GREY, 2)
     if t > 0.3:
-        rows = [(club_name(sh.get("club", "")) or "NICE SHOT", GREY), (f"CARRY {_r(sh['carry'])}", CYAN)]
-        if g.get("to_pin") and not g.get("pin_wait"):
-            pn, unit = pin_text(g)
-            rows.append((f"{pn} {'FT ' if unit == 'FT' else ''}TO PIN", PIN))
-        else:
-            rows.append((f"{_r(sh['speed'])} MPH", PIN))
+        rows = [(club_name(sh.get("club", "")) or "NICE SHOT", GREY), (f"CARRY {_r(sh['carry'])}", CYAN),
+                (f"{_r(sh['speed'])} MPH", PIN)]
         for i, (s, c) in enumerate(rows):
             draw_text(img, 110, 3 + i * 10, s, c)
     return img
@@ -243,7 +239,7 @@ def _result(g, sh, t, w):
 
 def _putt(sh, t, w):
     img = Image.new("RGB", (w, H))
-    k = 1 - (1 - min(1.0, t / 1.6)) ** 2
+    k = 1 - (1 - min(1.0, t / 1.1)) ** 2
     feet, pin = sh["total"] * 3, float(sh.get("from") or 0) * 3
     _rect(img, 0, 26, w - 1, 31, (25, 130, 48))
     scale = 150 / max(feet, pin, 1)
@@ -291,7 +287,8 @@ def screen(g: dict[str, Any], shot_t: float | None, now: float, width: int = 192
             return _putt(sh, shot_t, width)
         if shot_t < FLIGHT_SECONDS:
             return _flight(sh, shot_t, width)
-        return _result(g, sh, shot_t - FLIGHT_SECONDS, width)
+        if g.get("pin_wait") or not g.get("to_pin"):
+            return _result(sh, shot_t - FLIGHT_SECONDS, width)
     if g.get("hole_result") and hole_t is not None and hole_t < HOLE_SECONDS:
         return _hole(g["hole_result"]["diff"], hole_t, width)
     if not g.get("to_pin"):

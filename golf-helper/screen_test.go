@@ -60,6 +60,12 @@ func TestWatcherPlaysAHole(t *testing.T) {
 	if s.LastShot == nil || s.LastShot.N != 1 || s.LastShot.Club != "DR" || s.LastShot.From != 433 || s.LastShot.Total != 208.2 || !s.PinWait {
 		t.Fatalf("drive %+v %+v", s, s.LastShot)
 	}
+	// it was still rolling: the same shot gets its final numbers, not a second shot
+	h.Total = 210.4
+	see(h)
+	if s = see(h); s.LastShot.N != 1 || s.LastShot.Total != 210.4 || s.LastShot.Speed != 114.6 {
+		t.Fatalf("roll out %+v", s.LastShot)
+	}
 	h.Stroke, h.ToPin, h.Club = 2, 225.9, "W3"
 	if s = see(h); s.PinWait || s.ToPin != 225.9 || s.Stroke != 2 || s.LastShot.N != 1 {
 		t.Fatalf("fairway %+v", s)
