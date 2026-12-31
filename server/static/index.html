@@ -876,7 +876,7 @@ function golfSteps(g) {
   const mid = it ? [`${b("Point r\u0113l\u0101 at the helper.")}<div class="muted">In r\u0113l\u0101, pick <b>Infinite Tees</b> as the simulator. Then open Settings, Simulator Connection, and set the port to <b>${GOLF_PORT}</b>. Leave the address at 127.0.0.1. The helper passes every shot on to Infinite Tees. Note the old port first: set it back if you ever want to play without the helper.</div>`]
     : [`${b("Leave Muni Golf the way it is.")}<div class="muted">Keep your launch monitor connected inside Muni. The helper reads the numbers Muni shows on the screen, so Muni has to stay visible, with nothing covering its corners. The pictures never leave your PC. Only the numbers are sent.</div>`];
   const play = [it ? `${b("Play.")}<div class="muted">Start the helper, then Infinite Tees, and go into a round or the practice range (it only accepts shots there). Connect the launch monitor in r\u0113l\u0101. The board switches to golf by itself, and goes back to scores when you stop.</div>`
-    : `${b("Play.")}<div class="muted">Start the helper, then a round in Muni Golf. The board switches to golf by itself, and goes back to scores when you stop.</div>`];
+    : `${b("Play.")}<div class="muted">Start the helper, then a round in Muni Golf. The board switches to golf by itself, and goes back to scores when you stop. Muni can be on any screen. If the helper can\u2019t find it, it says what it sees, and pressing Enter in its window saves a picture you can send for help.</div>`];
   return [...get, ...mid, ...play].map(t => `<div class="step"><div>${t}</div></div>`).join("");
 }
 function golfStatus(g) {
