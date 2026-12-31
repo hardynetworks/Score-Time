@@ -676,7 +676,7 @@ function kickoffBuf(al, t, logos = true) {
   confetti(b, [ca, ch, C.LIVE, C.W], t, 2.1, 7, 70); return b; }
 // ---- golf simulator mode (same as device/scoretime/golf.py) ----
 const GF = { GREY: [120, 120, 120], YEL: [255, 210, 0], RED: [235, 30, 30], PIN: [60, 230, 90], CYAN: [70, 200, 255], TURF: [0, 85, 28], TURF2: [0, 110, 36],
-  GREEN: [40, 190, 70], LINE: [45, 45, 45], FLIGHT: 2.8, RESULT: 3, PUTT: 2.2, SWAP: 8, FEET: 40 };
+  GREEN: [40, 190, 70], LINE: [45, 45, 45], FLIGHT: 2.8, RESULT: 3, PUTT: 2.2, HOLE: 3.4, SWAP: 8, FEET: 40 };
 const GF_CLUBS = { DR: "DRIVER", PT: "PUTTER", PW: "P WEDGE", GW: "G WEDGE", AW: "A WEDGE", SW: "S WEDGE", LW: "L WEDGE" };
 const gfR = v => Math.floor(v + 0.5);
 function gfClub(c) { c = (c || "").toUpperCase(); if (GF_CLUBS[c]) return GF_CLUBS[c];
@@ -692,8 +692,8 @@ function gfShot(sh) { return sh.putt ? [String(gfR(sh.total * 3)), "FT"] : [Stri
 function gfSplit(g, sh) {
   const b = makeBuf(192); let [n, u] = gfPin(g); text(b, 3, 1, "TO PIN", GF.GREY); gfBig(b, 3, 10, n, u, GF.PIN);
   for (const x of [73, 119]) rect(b, x, 2, x, 29, GF.LINE);
-  const rows = []; if (g.stroke) rows.push([`SHOT ${g.stroke}`, GF.YEL]); if (g.club) rows.push([gfClub(g.club), C.W]);
-  if (sh && !sh.putt) rows.push([`${gfR(sh.speed)} MPH`, GF.CYAN]);
+  const rows = g.hole && g.par ? [[`HOLE ${g.hole}`, C.W], [`PAR ${g.par}`, GF.GREY]] : []; if (g.stroke) rows.push([`SHOT ${g.stroke}`, GF.YEL]); if (g.club && rows.length < 2) rows.push([gfClub(g.club), C.W]);
+  if (sh && !sh.putt && rows.length < 3) rows.push([`${gfR(sh.speed)} MPH`, GF.CYAN]);
   rows.forEach(([t, c], i) => text(b, 96 - (tw(t) >> 1), (rows.length === 1 ? 12 : rows.length === 2 ? 7 : 2) + i * 10, t, c));
   if (sh) { [n, u] = gfShot(sh); text(b, 124, 1, gfClub(sh.club) || "LAST SHOT", GF.GREY); gfBig(b, 124, 10, n, u, C.W); }
   else { text(b, 124, 1, "LAST SHOT", GF.GREY); text(b, 124, 14, "READY", dimC(C.W, 0.6), 2); }
@@ -714,7 +714,7 @@ function gfRange(g, sh) {
   if (!sh) { text(b, 6, 4, "GOLF MODE", GF.PIN, 2); text(b, 6, 23, "READY WHEN YOU ARE", GF.GREY); rect(b, 140, 28, W - 1, 31, GF.TURF); rect(b, 160, 28, 184, 29, GF.GREEN); gfFlag(b, 172, 27, 15); return b; }
   const [n, u] = gfShot(sh); text(b, 3, 1, gfClub(sh.club) || "LAST SHOT", GF.GREY); gfBig(b, 3, 10, n, u, C.W); rect(b, 73, 2, 73, 29, GF.LINE);
   const off = gfR(Math.abs(sh.offline || 0)), rows = sh.putt ? [["BALL", `${sh.speed.toFixed(1)} MPH`, GF.CYAN]] :
-    [["CARRY", `${gfR(sh.carry)} YD`, GF.PIN], ["BALL", `${gfR(sh.speed)} MPH`, GF.CYAN], ["OFFLINE", off ? `${off} YD ${sh.offline > 0 ? "R" : "L"}` : "STRAIGHT", GF.YEL]];
+    [["CARRY", `${gfR(sh.carry)} YD`, GF.PIN], ["BALL", `${gfR(sh.speed)} MPH`, GF.CYAN], ...(sh.offline == null ? [] : [["OFFLINE", off ? `${off} YD ${sh.offline > 0 ? "R" : "L"}` : "STRAIGHT", GF.YEL]])];
   rows.forEach(([l, v, c], i) => { text(b, 79, 2 + i * 10, l, GF.GREY); gfRight(b, W - 3, 2 + i * 10, v, c); }); return b; }
 function gfFlight(sh, t) {
   const W = 192, b = makeBuf(W), total = Math.max(1, sh.total), carry = Math.max(1, Math.min(sh.carry, sh.total)), pin = +sh.from || 0;
@@ -740,24 +740,31 @@ function gfPutt(sh, t) {
   if (pin) { const xp = gfR(20 + pin * scale); rect(b, xp - 3, 26, xp + 3, 28, [0, 0, 0]); gfFlag(b, xp, 26, 20, t); }
   const x = gfR(20 + feet * k * scale), n = String(gfR(feet * k)); for (let q = 22; q < x; q += 5) gfPx(b, q, 25, dimC(GF.YEL, 0.4));
   rect(b, x - 1, 24, x, 25, C.W); text(b, 30, 4, n, C.W, 2); text(b, 30 + tw(n, 2) + 3, 11, "FT PUTT", GF.GREY); return b; }
+function gfHole(diff, t) {
+  const W = 192, b = makeBuf(W), word = { "-1": "BIRDIE!", "-2": "EAGLE!" }[diff] || "ALBATROSS!", cols = [GF.PIN, GF.YEL, C.W, GF.RED];
+  for (let i = 0; i < 70; i++) { const y = (t - (i * 7 % 23) / 23 * 1.6) * (12 + i * 5 % 11); if (y >= 0 && y < 32) gfPx(b, (i * 53) % W, Math.floor(y), dimC(cols[i % 4], 0.55)); }
+  const s = word.length < 8 ? 3 : 2, w = tw(word, s), y = (32 - 7 * s) >> 1, x = (W - w - 36) >> 1; rect(b, x - 3, y - 2, x + w + 40, y + 7 * s + 1, [0, 0, 0]);
+  text(b, x, y, word, Math.floor(t * 4) % 2 ? GF.YEL : C.W, s); text(b, x + w + 8, y, String(diff), GF.RED, s); return b; }
 function gfSeconds(sh) { return sh.putt ? GF.PUTT : GF.FLIGHT + GF.RESULT; }
-function golfBuf(g, shotT, nowS) {
+function golfBuf(g, shotT, nowS, holeT = null) {
   const sh = g.shot;
   if (sh && shotT != null && shotT < gfSeconds(sh)) return sh.putt ? gfPutt(sh, shotT) : shotT < GF.FLIGHT ? gfFlight(sh, shotT) : gfResult(g, sh, shotT - GF.FLIGHT);
+  if (g.hole_result && holeT != null && holeT < GF.HOLE) return gfHole(g.hole_result.diff, holeT);
   if (!g.to_pin) return gfRange(g, sh);
   return g.layout === "map" || (g.layout === "both" && Math.floor(nowS / GF.SWAP) % 2) ? gfMap(g, sh) : gfSplit(g, sh); }
 class GolfShotClock { // starts each shot's animation once, when it first arrives
   elapsed(sh, now) { if (!sh) return null; if (sh.id !== this.id) { this.id = sh.id; this.t0 = (sh.age || 0) < 10 ? now : null; } return this.t0 == null ? null : now - this.t0; }
-  playing(sh, now) { const t = this.elapsed(sh, now); return t != null && t < gfSeconds(sh); } }
+  playing(sh, now, secs) { const t = this.elapsed(sh, now); return t != null && t < (secs || gfSeconds(sh)); } }
 // a pretend hole for the "Preview golf mode" buttons: [seconds until the next step, golf state]
 function golfDemoSteps(layout = "split") {
-  const id = Date.now(), base = { layout, hole_yds: 412, pin_wait: false };
+  const id = Date.now(), base = { layout, hole_yds: 412, pin_wait: false, hole: 4, par: 4 };
   const drive = { id: id + "a", age: 0, club: "DR", carry: 264, total: 287, speed: 158, offline: 6, putt: false, from: 412 };
   const iron = { id: id + "b", age: 0, club: "I9", carry: 117, total: 120, speed: 94, offline: -2, putt: false, from: 125 };
   const putt = { id: id + "c", age: 0, club: "PT", carry: 5, total: 5, speed: 5, offline: 0, putt: true, from: 4.7 };
   return [[3, { ...base, club: "DR", to_pin: 412, stroke: 1, shot: null }], [4, { ...base, club: "DR", to_pin: 412, pin_wait: true, stroke: 2, shot: drive }],
     [6, { ...base, club: "I9", to_pin: 125, stroke: 2, shot: drive }], [4, { ...base, club: "I9", to_pin: 125, pin_wait: true, stroke: 3, shot: iron }],
-    [6, { ...base, club: "PT", to_pin: 4.7, stroke: 3, shot: iron }], [4, { ...base, club: "PT", to_pin: 4.7, pin_wait: true, stroke: 4, shot: putt }]]; }
+    [6, { ...base, club: "PT", to_pin: 4.7, stroke: 3, shot: iron }], [4, { ...base, club: "PT", to_pin: 4.7, pin_wait: true, stroke: 4, shot: putt }],
+    [5, { ...base, club: "I7", to_pin: 165, hole_yds: 165, hole: 5, par: 3, stroke: 1, shot: putt, hole_result: { id: id + "d", age: 0, diff: -1 } }]]; }
 // ---- night schedule (same rules as device/scoretime/app.py night_mode) ----
 function nightMode(settings) {
   const n = (settings || {}).night || {}; if (n.mode !== "dim" && n.mode !== "blank") return null;
@@ -806,9 +813,9 @@ class LedPreview {
       KICKED_OFF.add(cg.id); this.alerts.splice(this.alerts.length && this.alerts[0].t0 ? 1 : 0, 0, { kind: "kickoff", game: cg, seconds: CD.HYPE, logos: this.logos !== false });
     } else if (cg && cdShowing(cs, Date.now() / 1000, !!(this.focusGame && this.focusGame.id === cg.id))) s = countdownBuf(cg, cs, this.logos !== false);
     // golf: a shot plays right away, score alerts show between shots
-    this.golfClock ||= new GolfShotClock(); const gf = this.golf, gt = gf ? this.golfClock.elapsed(gf.shot, ts / 1000) : null;
-    if (gf) s = golfBuf(gf, gt, Date.now() / 1000);
-    const swing = gf && gf.shot && this.golfClock.playing(gf.shot, ts / 1000) && !(this.alerts.length && this.alerts[0].t0);
+    this.golfClock ||= new GolfShotClock(); this.holeClock ||= new GolfShotClock(); const gf = this.golf, gt = gf ? this.golfClock.elapsed(gf.shot, ts / 1000) : null;
+    if (gf) s = golfBuf(gf, gt, Date.now() / 1000, this.holeClock.elapsed(gf.hole_result, ts / 1000));
+    const swing = gf && (this.golfClock.playing(gf.shot, ts / 1000) || this.holeClock.playing(gf.hole_result, ts / 1000, GF.HOLE)) && !(this.alerts.length && this.alerts[0].t0);
     if (this.blank) { s = makeBuf(192); this.alerts = []; }
     else if (swing) {}
     else if (this.alerts.length) {

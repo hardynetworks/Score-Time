@@ -144,8 +144,9 @@ func TestRelayPassesEverythingThrough(t *testing.T) {
 	r := &Relay{Listen: listen, Track: tr, Log: t.Logf, retry: 20 * time.Millisecond,
 		Target: func() (string, string, string) { return "Sim", simAddr, "" }}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.Run(ctx)
+	done := make(chan struct{})
+	defer func() { cancel(); <-done; time.Sleep(50 * time.Millisecond) }() // no logging after the test
+	go func() { r.Run(ctx); close(done) }()
 	var mon net.Conn
 	until(t, "listen", func() bool { c, err := net.Dial("tcp", listen); mon = c; return err == nil })
 	read := func(c net.Conn, n int) string {
@@ -175,6 +176,7 @@ func TestRelayPassesEverythingThrough(t *testing.T) {
 		if got := read(mon, len(two)); got != two {
 			t.Fatal(got)
 		}
+		until(t, "club", func() bool { s := tr.State(); return s.Club == "GW" && s.ToPin > 0 }) // read just after it's passed on
 		shot := shotJSON(10+round, 100, 24, 9000)
 		mon.Write(shot)
 		if got := read(sim, len(shot)); got != string(shot) {

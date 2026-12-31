@@ -1389,10 +1389,12 @@ def test_golf_link_and_feed(monkeypatch):
     st = {"monitor": True, "sim": True, "club": "DR", "to_pin": 412, "hole_yds": 412, "stroke": 1}
     pc.post("/api/golf/state", json=st, headers=t)
     assert golf()["to_pin"] == 412 and golf()["shot"] is None and golf()["layout"] == "split"
-    st.update(pin_wait=True, stroke=2, last_shot=_golf_shot())
+    assert golf()["hole"] == 0 and golf()["hole_result"] is None
+    st.update(pin_wait=True, stroke=2, last_shot=_golf_shot(offline=None), hole=1, par=4, hole_result={"id": "x", "diff": -1})
     pc.post("/api/golf/state", json=st, headers=t)
     g = board.get("/api/device/feed", headers=h).json()["golf"]
     assert g["shot"]["total"] == 287 and g["shot"]["from"] == 412 and g["shot"]["age"] < 2 and g["pin_wait"]
+    assert (g["hole"], g["par"], g["hole_result"]["diff"]) == (1, 4, -1) and g["hole_result"]["age"] < 2
     assert phone.get("/api/me/golf").json()["helper"]["sim"] is True
     # the same report again doesn't restart the shot
     pc.post("/api/golf/state", json=st, headers=t)
@@ -1437,11 +1439,20 @@ GOLF_STATES = [
     {"club": "PT", "to_pin": 4.7, "hole_yds": 412, "stroke": 3, "pin_wait": False,
      "shot": _golf_shot(id="c", age=0, club="PT", carry=5, total=5, speed=5.2, putt=True, **{"from": 4.7})},
     {"club": "", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False, "shot": None},
+    {"club": "I7", "to_pin": 165, "hole_yds": 165, "stroke": 1, "pin_wait": False, "hole": 14, "par": 3,
+     "shot": _golf_shot(id="f", age=0, offline=None), "hole_result": {"id": "h", "age": 0, "diff": -1}},
+    {"club": "W3", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False,
+     "shot": _golf_shot(id="g", age=0, offline=None), "hole_result": {"id": "h", "age": 0, "diff": -3}},
     {"club": "W3", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False,
      "shot": _golf_shot(id="d", age=0, club="W3", offline=0.2, **{"from": 0})},
     {"club": "PT", "to_pin": 0, "hole_yds": 0, "stroke": 0, "pin_wait": False,
      "shot": _golf_shot(id="e", age=0, club="PT", carry=0, total=0, speed=0.4, putt=True, **{"from": 0})},
 ]
+
+
+def cases_with_result():
+    return [dict(g, layout="split", hole_result={"id": "h", "age": 0, "diff": d})
+            for g in GOLF_STATES if g.get("hole_result") for d in (-1, -2, -3)]
 
 
 def test_golf_screens_match_browser():
@@ -1452,7 +1463,9 @@ def test_golf_screens_match_browser():
     from scoretime import golf
     cases = [(dict(g, layout=lay), t, now) for g in GOLF_STATES for lay in ("split", "map", "both")
              for t in (None, 0, 0.7, 1.9, 2.75, 3.0, 4.5) for now in (3, 11)]
-    imgs = [golf.screen(g, t, now) for g, t, now in cases]
+    cases += [(g, None, 3, t) for g in cases_with_result() for t in (0, 0.4, 1.3, 2.6, 3.5)]
+    cases = [(*c, None)[:4] for c in cases]
+    imgs = [golf.screen(g, t, now, hole_t=ht) for g, t, now, ht in cases]
     assert all(i.size == (192, 32) and i.getbbox() for i in imgs)
     node = shutil.which("node")
     if not node:
@@ -1460,10 +1473,10 @@ def test_golf_screens_match_browser():
     js = os.path.join(ROOT, "server", "static", "led.js")
     code = ("const vm=require('vm'),fs=require('fs');vm.runInThisContext(fs.readFileSync(%s,'utf8'));"
             "const c=JSON.parse(fs.readFileSync(0,'utf8'));vm.runInThisContext('globalThis.G=golfBuf');"
-            "console.log(JSON.stringify(c.map(([g,t,n])=>Buffer.from(G(g,t,n).px).toString('base64'))))" % json.dumps(js))
+            "console.log(JSON.stringify(c.map(([g,t,n,h])=>Buffer.from(G(g,t,n,h).px).toString('base64'))))" % json.dumps(js))
     out = subprocess.run([node, "-e", code], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout
-    for (g, t, now), img, px in zip(cases, imgs, json.loads(out)):
-        assert base64.b64decode(px) == img.tobytes(), (g, t, now)
+    for case, img, px in zip(cases, imgs, json.loads(out)):
+        assert base64.b64decode(px) == img.tobytes(), case
 
 
 def test_golf_on_the_board(tmp_path):
@@ -1481,5 +1494,9 @@ def test_golf_on_the_board(tmp_path):
     old = dict(g, shot=dict(g["shot"], id="z", age=99))
     state.set_golf(old)
     assert same(frame(), golf.screen(old, None, 0))           # an old shot doesn't replay
+    done = dict(old, hole_result={"id": "h", "age": 0, "diff": -1})
+    state.set_golf(done)
+    assert not same(frame(), golf.screen(done, None, 0))      # birdie animation
+    state.set_golf(old)
     state.golf_at -= dev.GOLF_STALE_SECONDS + 1               # lost the server: back to scores
     assert not same(frame(), golf.screen(old, None, 0))
