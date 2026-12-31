@@ -220,24 +220,31 @@ func readHUD(r Reader, s image.Rectangle, view int) (HUD, error) {
 	return h, nil
 }
 
-// findHUD looks for Muni Golf's panel on each screen, in each view.
-func findHUD(r Reader) (HUD, image.Rectangle, int, error) {
-	var last error
+// findHUD looks for Muni Golf's panel on each screen, in each view. A view that reads the
+// distance and stroke is best.
+func findHUD(r Reader) (best HUD, on image.Rectangle, with int, err error) {
 	for _, s := range r.Screens() {
 		if s.Dy() < 480 {
 			continue
 		}
 		for view := range views {
-			h, err := readHUD(r, s, view)
-			if err == nil && h.Found {
+			h, e := readHUD(r, s, view)
+			if e != nil {
+				err = e
+				continue
+			}
+			if h.Found && h.ToPin > 0 && h.Stroke > 0 {
 				return h, s, view, nil
 			}
-			if err != nil {
-				last = err
+			if h.Found && !best.Found {
+				best, on, with = h, s, view
 			}
 		}
 	}
-	return HUD{}, image.Rectangle{}, 0, last
+	if best.Found {
+		err = nil
+	}
+	return best, on, with, err
 }
 
 // describeScreens says what the helper sees where Muni's panel should be.
@@ -298,7 +305,7 @@ func savePictures(r Reader, dir string) ([]string, error) {
 func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan struct{}, logf func(string, ...any)) {
 	var r Reader
 	var where image.Rectangle // the monitor Muni is on
-	view := 0
+	view, poor := 0, 0
 	said, told := "", false
 	var searching time.Time
 	say := func(s string) {
@@ -324,7 +331,12 @@ func watchScreen(ctx context.Context, on func() bool, t *Watcher, save <-chan st
 				if !where.Empty() {
 					h, err = readHUD(r, where, view)
 				}
-				if !h.Found {
+				if h.Found && h.ToPin == 0 {
+					poor++
+				} else {
+					poor = 0
+				}
+				if !h.Found || poor == 5 { // the scenery behind the panel changes: try the other views
 					var s image.Rectangle
 					var v int
 					if h, s, v, err = findHUD(r); h.Found {
