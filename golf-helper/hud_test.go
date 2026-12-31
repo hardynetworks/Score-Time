@@ -120,15 +120,32 @@ func TestReadPictures(t *testing.T) {
 	for name, w := range want {
 		img := load(t, filepath.Join("testdata", name+".png"))
 		start := time.Now()
-		h, err := readHUD(pictureReader{img, ocr}, img.Rect)
+		h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0)
 		t.Logf("%s in %v: %+v", name, time.Since(start), h)
 		if err != nil || h != w {
 			t.Errorf("%s\n got %+v\nwant %+v (%v)", name, h, w, err)
 			top, right, club := hudAreas(img.Rect)
 			for _, a := range []image.Rectangle{top, right, club} {
-				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
+				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy(), 0)
 				t.Logf("%q", rows(ws))
 			}
+		}
+	}
+	for name, w := range map[string]HUD{
+		"bar1": {Stroke: 2, ToPin: 351.2}, "bar2": {Stroke: 2, ToPin: 351.2}, "bar3": {ToPar: -1, Stroke: 3, ToPin: 128.7},
+	} {
+		img := load(t, filepath.Join("testdata", name+".png"))
+		r := pictureReader{img, ocr}
+		w.Found, w.ToParOK = true, true
+		if h, _, view, err := findHUD(r); err != nil || h != w {
+			t.Errorf("%s (view %d)\n got %+v\nwant %+v (%v)", name, view, h, w, err)
+		}
+		for view := range views {
+			top, _, _ := hudAreas(img.Rect)
+			_, ws, _ := readArea(r, top, img.Rect.Dy(), view)
+			var h HUD
+			missed := ParseTop(ws, &h)
+			t.Logf("%s view %d found=%v missed=%d %q", name, view, h.Found, len(missed), rows(ws))
 		}
 	}
 	t.Run("SecondLooks", func(t *testing.T) { // each way must read most values by itself
@@ -138,7 +155,7 @@ func TestReadPictures(t *testing.T) {
 				r := pictureReader{img, ocr}
 				top, right, _ := hudAreas(img.Rect)
 				for i, a := range []image.Rectangle{top, right} {
-					pic, ws, _ := readArea(r, a, img.Rect.Dy())
+					pic, ws, _ := readArea(r, a, img.Rect.Dy(), 0)
 					var got HUD
 					var cells []Cell
 					if i == 0 { // drop the values, so all of them count as missed
@@ -179,11 +196,11 @@ func TestReadPictures(t *testing.T) {
 	if os.Getenv("HUD_PICTURES") != "" {
 		for _, f := range files {
 			img := load(t, f)
-			h, err := readHUD(pictureReader{img, ocr}, img.Rect)
+			h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0)
 			t.Logf("%s: %+v %v", f, h, err)
 			top, right, club := hudAreas(img.Rect)
 			for _, a := range []image.Rectangle{top, right, club} {
-				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy())
+				_, ws, _ := readArea(pictureReader{img, ocr}, a, img.Rect.Dy(), 0)
 				t.Logf("   %q", rows(ws))
 			}
 		}

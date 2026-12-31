@@ -39,12 +39,48 @@ var (
 	reFar      = regexp.MustCompile(`^\d{3}[.,·]\d$`)
 	reNum      = regexp.MustCompile(`^(\d{1,4})[.,·]?(\d)?`)
 	rePar      = regexp.MustCompile(`^([+\-–—−])(\d{1,2})$`)
-	reHole     = regexp.MustCompile(`(?i)H[o0][l1t]e\s*(\d{1,2})\b.*?P[ao]r\s*(\d|a)\b(?:\D*(\d{2,3})\s*[YV])?`)
-	reHoleWord = regexp.MustCompile(`(?i)^H[o0][l1t]e$`)
+	reHole     = regexp.MustCompile(`(?i)H[o0D][l1tI|]e\s*(\d{1,2})\b.*?P[ao]r\s*(\d|a)\b(?:\D*(\d{2,3})\s*[YV])?`)
+	reHoleWord = regexp.MustCompile(`(?i)^H[o0D][l1tI|]e$`)
 	reClub     = regexp.MustCompile(`(?i)^(\d{1,2})\s*(wood|hybrid|iron)`)
 	reShot     = regexp.MustCompile(`^\d{1,2}$`)
 	digitOf    = strings.NewReplacer("O", "0", "o", "0", "Q", "0", "l", "1", "I", "1", "|", "1", "S", "5", "B", "8", "Z", "2")
 )
+
+// Muni's letters are square, so an O can look like a D or 0, and an I like a 1.
+var plain = strings.NewReplacer("0", "O", "D", "O", "Q", "O", "1", "I", "L", "I", "|", "I", "!", "I", "5", "S", "$", "S", "8", "B", "4", "A", "7", "T", "•", "", ".", "", ":", "", "·", "")
+
+// like says whether text is the label, give or take a misread letter.
+func like(text, label string) bool {
+	a, b := plain.Replace(strings.ToUpper(text)), plain.Replace(label)
+	if a == b {
+		return true
+	}
+	if len(label) < 4 { // short: only the one letter that gets confused
+		return label == "PIN" && (a == "PIM" || a == "PIH" || a == "PLN") || label == "PAR" && (a == "POR" || a == "PAP" || a == "PAA")
+	}
+	return distance(a, b) <= len(label)/4
+}
+
+// distance counts the letters to change, add or drop to get from a to b.
+func distance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		diag := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := diag
+			if a[i-1] != b[j-1] {
+				cost++
+			}
+			diag = row[j]
+			row[j] = min(cost, row[j]+1, row[j-1]+1)
+		}
+	}
+	return row[len(b)]
+}
 
 // Cell is where a value should be when it wasn't read, so that spot can be looked at again.
 type Cell struct {
@@ -61,43 +97,75 @@ func ParseTop(ws []Word, h *HUD) []Cell {
 		h    float64
 		w    float64
 	}
-	var cols []col
-	for i, w := range ws {
-		t := strings.ToUpper(w.Text)
-		after := func(s string) *Word {
-			for j := range ws {
-				o := ws[j]
-				if j != i && (strings.ToUpper(o.Text) == s || s == "PIN" && strings.EqualFold(o.Text, "PIM")) && math.Abs(o.cy()-w.cy()) < w.H && o.X > w.X && o.X-(w.X+w.W) < 2.5*w.H {
-					return &ws[j]
-				}
+	cols := []col{}
+	var at map[string]col
+	for _, seed := range ws { // the row of labels: at least two of them side by side
+		if !like(seed.Text, "SHOT") && !like(seed.Text, "PIN") && !like(seed.Text, "TOPIN") {
+			continue
+		}
+		got := map[string]col{}
+		sure := false
+		for _, w := range ws {
+			if math.Abs(w.cy()-seed.cy()) > 0.8*seed.H {
+				continue
 			}
-			return nil
+			add := func(name string) {
+				x0 := w.X
+				for _, o := range ws { // the "TO" in front
+					if gap := w.X - (o.X + o.W); len(o.Text) == 2 && math.Abs(o.cy()-w.cy()) < w.H && gap > -0.3*w.H && gap < 2*w.H {
+						x0 = o.X
+						sure = sure || name == "pin" && like(o.Text, "TO")
+					}
+				}
+				got[name] = col{name, (x0 + w.X + w.W) / 2, w.Y, w.H, w.X + w.W - x0}
+			}
+			switch {
+			case like(w.Text, "TOPIN"):
+				sure = true
+				add("pin")
+			case like(w.Text, "TOPAR"), like(w.Text, "PAR"):
+				add("par")
+			case like(w.Text, "PIN"):
+				add("pin")
+			case like(w.Text, "SHOT"):
+				add("shot")
+			case like(w.Text, "ELEVATION"):
+				add("elev")
+			}
 		}
-		switch {
-		case t == "TO" && after("PIN") != nil:
-			p := after("PIN")
-			cols = append(cols, col{"pin", (w.X + p.X + p.W) / 2, w.Y, w.H, p.X + p.W - w.X})
-		case t == "TO" && after("PAR") != nil:
-			p := after("PAR")
-			cols = append(cols, col{"par", (w.X + p.X + p.W) / 2, w.Y, w.H, p.X + p.W - w.X})
-		case t == "TOPIN":
-			cols = append(cols, col{"pin", w.cx(), w.Y, w.H, w.W})
-		case t == "TOPAR":
-			cols = append(cols, col{"par", w.cx(), w.Y, w.H, w.W})
-		case t == "SHOT":
-			cols = append(cols, col{"shot", w.cx(), w.Y, w.H, w.W})
-		case strings.HasPrefix(t, "ELEV"):
-			cols = append(cols, col{"elev", w.cx(), w.Y, w.H, w.W})
+		last, ordered := math.Inf(-1), true
+		for _, n := range []string{"par", "shot", "pin", "elev"} {
+			if c, ok := got[n]; ok {
+				ordered = ordered && c.x > last
+				last = c.x
+			}
+		}
+		if ordered && len(got) > len(at) && (len(got) > 1 || sure) {
+			at = got
 		}
 	}
-	pin := -1
-	for i, c := range cols {
-		if c.name == "pin" {
-			pin = i
+	// a label that wasn't read is between, or next to, the ones that were
+	between := func(name, left, right string) {
+		l, okL := at[left]
+		r, okR := at[right]
+		if _, ok := at[name]; !ok && okL && okR {
+			at[name] = col{name, (l.x + l.w/2 + r.x - r.w/2) / 2, (l.y + r.y) / 2, l.h, 3.5 * l.h}
 		}
 	}
-	if pin < 0 {
+	between("pin", "shot", "elev")
+	between("shot", "par", "pin")
+	if s, ok := at["shot"]; ok {
+		if _, ok := at["par"]; !ok {
+			at["par"] = col{"par", s.x - 5.7*s.h, s.y, s.h, 4.2 * s.h}
+		}
+	}
+	if _, ok := at["pin"]; !ok {
 		return nil
+	}
+	for _, n := range []string{"par", "shot", "pin", "elev"} {
+		if c, ok := at[n]; ok {
+			cols = append(cols, c)
+		}
 	}
 	h.Found = true
 	vals := map[string]string{}
@@ -245,7 +313,7 @@ func ParseRight(ws []Word, h *HUD) []Cell {
 			if dir < 0 {
 				gap = w.X - (o.X + o.W)
 			}
-			if strings.EqualFold(o.Text, s) && math.Abs(o.cy()-w.cy()) < w.H && gap > -w.H && gap < 2.5*w.H {
+			if like(o.Text, s) && math.Abs(o.cy()-w.cy()) < w.H && gap > -w.H && gap < 2.5*w.H {
 				return true
 			}
 		}
@@ -257,24 +325,24 @@ func ParseRight(ws []Word, h *HUD) []Cell {
 	var column *Word
 	for i, w := range ws {
 		name, right := "", true
-		switch strings.ToUpper(w.Text) {
-		case "TOTAL":
+		switch {
+		case like(w.Text, "TOTAL"):
 			if !next(w, "SPIN", 1) {
 				name = "total"
 			}
-		case "CARRY":
+		case like(w.Text, "CARRY"):
 			if right = !next(w, "RAW", -1); right {
 				name = "carry"
 			}
-		case "BALL":
+		case like(w.Text, "BALL"):
 			if right = next(w, "SPEED", 1); right {
 				name = "speed"
 			}
-		case "APEX":
+		case like(w.Text, "APEX"):
 			side["speed"], right = w, false
-		case "TARGET":
+		case like(w.Text, "TARGET"):
 			side["carry"], right = w, false
-		case "PATH":
+		case like(w.Text, "PATH"):
 			side["total"], right = w, false
 		default:
 			right = false
@@ -329,7 +397,7 @@ func ParseRight(ws []Word, h *HUD) []Cell {
 // ParseClub reads the club panel in the bottom left corner.
 func ParseClub(ws []Word, h *HUD) {
 	for _, l := range ws {
-		if !strings.EqualFold(l.Text, "CLUB") {
+		if !like(l.Text, "CLUB") {
 			continue
 		}
 		var under []Word

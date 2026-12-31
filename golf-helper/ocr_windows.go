@@ -19,17 +19,18 @@ var (
 	gdi32   = syscall.NewLazyDLL("gdi32.dll")
 	combase = syscall.NewLazyDLL("combase.dll")
 
-	pSetDPIAware  = user32.NewProc("SetProcessDPIAware")
-	pEnumMonitors = user32.NewProc("EnumDisplayMonitors")
-	pGetDC        = user32.NewProc("GetDC")
-	pReleaseDC    = user32.NewProc("ReleaseDC")
-	pCreateDC     = gdi32.NewProc("CreateCompatibleDC")
-	pDeleteDC     = gdi32.NewProc("DeleteDC")
-	pCreateDIB    = gdi32.NewProc("CreateDIBSection")
-	pSelect       = gdi32.NewProc("SelectObject")
-	pDeleteObject = gdi32.NewProc("DeleteObject")
-	pBitBlt       = gdi32.NewProc("BitBlt")
-	pGdiFlush     = gdi32.NewProc("GdiFlush")
+	pSetDPIAware   = user32.NewProc("SetProcessDPIAware")
+	pSetDPIContext = user32.NewProc("SetProcessDpiAwarenessContext")
+	pEnumMonitors  = user32.NewProc("EnumDisplayMonitors")
+	pGetDC         = user32.NewProc("GetDC")
+	pReleaseDC     = user32.NewProc("ReleaseDC")
+	pCreateDC      = gdi32.NewProc("CreateCompatibleDC")
+	pDeleteDC      = gdi32.NewProc("DeleteDC")
+	pCreateDIB     = gdi32.NewProc("CreateDIBSection")
+	pSelect        = gdi32.NewProc("SelectObject")
+	pDeleteObject  = gdi32.NewProc("DeleteObject")
+	pBitBlt        = gdi32.NewProc("BitBlt")
+	pGdiFlush      = gdi32.NewProc("GdiFlush")
 
 	pRoInit    = combase.NewProc("RoInitialize")
 	pRoFactory = combase.NewProc("RoGetActivationFactory")
@@ -110,7 +111,12 @@ func factory(class string, iid *syscall.GUID) (*comPtr, error) {
 // newReader must be used from the goroutine that made it.
 func newReader() (Reader, error) {
 	runtime.LockOSThread()
-	pSetDPIAware.Call()
+	// Real pixels on every monitor, also when they have different scaling (a laptop and a projector).
+	if pSetDPIContext.Find() != nil {
+		pSetDPIAware.Call()
+	} else if ok, _, _ := pSetDPIContext.Call(^uintptr(3)); ok == 0 { // -4: per monitor, version 2
+		pSetDPIAware.Call()
+	}
 	if err := combase.Load(); err != nil {
 		return nil, errors.New("this needs Windows 10 or 11")
 	}

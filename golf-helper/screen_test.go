@@ -116,3 +116,34 @@ func TestWatcherPlaysAHole(t *testing.T) {
 		t.Fatalf("old shot replayed %+v", s.LastShot)
 	}
 }
+
+// Muni's square letters get misread; the panel still has to be found.
+func TestFindsPanelWithMisreadLabels(t *testing.T) {
+	row := func(labels ...string) []Word {
+		ws := []Word{{"E", 195, 0, 40, 50}, {"2", 470, 0, 40, 50}, {"351.2", 640, 0, 250, 50}, {"YDS", 905, 20, 110, 30}, {"1.1", 1200, 0, 100, 50}}
+		x := []float64{90, 180, 395, 740, 830, 1115}
+		wd := []float64{70, 115, 150, 70, 100, 315}
+		for i, l := range labels {
+			if l != "" {
+				ws = append(ws, Word{l, x[i], 60, wd[i], 45})
+			}
+		}
+		return ws
+	}
+	for _, ls := range [][]string{
+		{"TO", "PAR", "SHOT", "TO", "PIN", "ELEVATION"}, {"TD", "PAR", "SH0T", "T0", "PIN", "ELEVATIDN"}, {"TOPAR", "", "GHOT", "10", "PlN", "ELEVATION"},
+		{"", "", "SHOT", "", "", "ELEVATION"}, {"T0", "PAR", "", "TO", "PIN", ""}, {"", "", "SHDT", "TO", "PIN", "ELEVAT10N"},
+	} {
+		var h HUD
+		ParseTop(row(ls...), &h)
+		if h != (HUD{Found: true, ToParOK: true, Stroke: 2, ToPin: 351.2}) {
+			t.Errorf("%q: %+v", ls, h)
+		}
+	}
+	for _, ls := range [][]string{{"", "", "SHOT", "", "", ""}, {"", "PAR", "", "", "", ""}, {"Golf", "helper", "find", "it", "on", "screen"}} {
+		var h HUD
+		if ParseTop(row(ls...), &h); h.Found {
+			t.Errorf("%q isn't Muni's panel", ls)
+		}
+	}
+}

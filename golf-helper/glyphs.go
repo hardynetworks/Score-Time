@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -13,7 +14,7 @@ import (
 
 type glyph struct {
 	image.Rectangle
-	kind byte // 'd' digit or letter, '\'' high mark, '-', '+', '.' anything small and low
+	kind byte // 'd' digit or letter, '\'' high mark, '-', '+', '.' point, 'u' unit letter
 }
 
 // glyphs finds the characters in one value, left to right, and their full height.
@@ -79,8 +80,10 @@ func glyphs(img *image.Gray, c Cell) ([]glyph, int) {
 			g.kind = 'd'
 		case mid < 0.35*full && g.Max.Y < top+int(0.6*full):
 			g.kind = '\''
-		case g.Max.Y >= base-int(0.12*full):
+		case g.Max.Y >= base-int(0.12*full) && float64(g.Dy()) < 0.35*full:
 			g.kind = '.'
+		case g.Max.Y >= base-int(0.12*full):
+			g.kind = 'u'
 		case g.Dx() > 2*g.Dy():
 			g.kind = '-'
 		default:
@@ -159,7 +162,9 @@ func digits(r Reader, img *image.Gray, gs []glyph, tall int, height float64) str
 	return one
 }
 
-// spell reads a short value: a stroke number, a score to par, or feet and inches.
+var reDecimal = regexp.MustCompile(`^(d{1,3})\.du+$`)
+
+// spell reads a short value: a stroke number, a score to par, a distance or a speed.
 func spell(r Reader, img *image.Gray, c Cell, height float64) string {
 	gs, tall := glyphs(img, c)
 	var full []glyph
@@ -185,7 +190,13 @@ func spell(r Reader, img *image.Gray, c Cell, height float64) string {
 				return k[:1] + d
 			}
 		}
-	case "pin":
+	case "pin", "speed", "carry", "total":
+		if m := reDecimal.FindStringSubmatch(k); m != nil { // 351.2 YDS
+			if d := digits(r, img, full, tall, height); d != "" {
+				return d[:len(m[1])] + "." + d[len(m[1]):] + "YDS"
+			}
+			return ""
+		}
 		feet := strings.IndexByte(k, '\'')
 		if feet < 1 || strings.Trim(k[:feet], "d") != "" {
 			return ""
