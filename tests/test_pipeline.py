@@ -995,6 +995,90 @@ def test_software_update_settings_and_status():
     assert st["version"] == "a" * 40 and st["update_state"] == "up_to_date" and st["reported"] > 0
 
 
+def test_git_head(tmp_path):
+    import versions
+    sha, g = "a" * 40, tmp_path / ".git"
+    assert versions.git_head(g) == ""
+    g.mkdir()
+    (g / "HEAD").write_text(sha + "\n")
+    assert versions.git_head(g) == sha
+    (g / "HEAD").write_text("ref: refs/heads/main\n")
+    assert versions.git_head(g) == ""
+    (g / "packed-refs").write_text(f"# pack-refs with: peeled\n{'b' * 40} refs/remotes/origin/main\n{sha} refs/heads/main\n")
+    assert versions.git_head(g) == sha
+    (g / "refs" / "heads").mkdir(parents=True)
+    (g / "refs" / "heads" / "main").write_text("c" * 40 + "\n")      # a loose ref wins
+    assert versions.git_head(g) == "c" * 40
+
+
+def test_versions_shown_in_the_app(monkeypatch, tmp_path):
+    import app as server
+    import versions
+    from fastapi.testclient import TestClient
+    sha = lambda ch: ch * 40  # noqa: E731
+    # d = merge of pull request branch commit c onto b; b on a
+    commits = [{"sha": sha("d"), "date": "2026-12-31T00:04:21Z", "title": versions._title("Merge pull request #44 from x/y\n\nMuni screen"), "parent": sha("b")},
+               {"sha": sha("c"), "date": "2026-12-30T23:47:47Z", "title": "work in progress", "parent": sha("b")},
+               {"sha": sha("b"), "date": "2026-12-30T22:46:56Z", "title": "Golf mode", "parent": sha("a")},
+               {"sha": sha("a"), "date": "2026-12-22T23:25:09Z", "title": "Install as app", "parent": sha("0")}]
+    calls, fail = [], []
+
+    def fetch():
+        calls.append(1)
+        if fail:
+            raise OSError("no network")
+        return commits
+    monkeypatch.setattr(server, "DEMO", False)
+    monkeypatch.setattr(server, "releases", versions.Versions(fetch))
+    monkeypatch.setattr(server, "SERVER_VERSION", sha("d"))
+    exe = tmp_path / "ScoreTimeGolf.exe"
+    exe.write_bytes(b"MZ")
+    (tmp_path / "golf-helper-version.txt").write_text("1.2\n")
+    monkeypatch.setattr(server, "GOLF_HELPER", exe)
+
+    c = TestClient(server.app)
+    assert c.get("/api/me/versions").status_code == 401
+    c.post("/api/auth/signup", json={"email": "versions@b.co", "password": "goteam1234"})
+    dev = c.post("/api/device/register", json={"hardware_id": "pi-ver"}).json()
+    h = {"X-Device-Id": dev["device_id"], "X-Device-Secret": dev["device_secret"]}
+    code = c.get("/api/device/feed", headers=h).json()["pair_code"]
+    did = c.post("/api/me/devices/claim", json={"code": code}).json()["id"]
+    v = c.get("/api/me/versions").json()
+    assert v["latest"] == {"sha": sha("d"), "date": "2026-12-31T00:04:21Z", "title": "Muni screen"}
+    assert v["server"]["is_latest"] is True and v["server"]["behind"] == 0
+    assert v["boards"] == {did: None} and v["golf_helper"] is None
+
+    # the board's own last check said "up to date", but something newer came out since
+    c.post("/api/device/status", json={"version": sha("a"), "update_state": "up_to_date", "can_update": True}, headers=h)
+    b = c.get("/api/me/versions").json()["boards"][did]
+    assert b["is_latest"] is False and b["behind"] == 2 and b["missing"] == ["Muni screen", "Golf mode"]
+    c.post("/api/device/status", json={"version": sha("9"), "can_update": True}, headers=h)
+    b = c.get("/api/me/versions").json()["boards"][did]
+    assert b["is_latest"] is False and b["behind"] is None and b["date"] is None
+
+    # golf helper: compared with the one this server hands out
+    c.put("/api/me/golf", json={"sim": "muni"})
+    assert c.get("/api/me/versions").json()["golf_helper"] == {"version": "", "offered": "1.2", "is_latest": None}
+    tok = c.post("/api/golf/link", json={"code": c.post("/api/me/golf/code").json()["code"]}).json()["token"]
+    for have, latest in (("1.1", False), ("1.2", True)):
+        c.post("/api/golf/state", json={"version": have}, headers={"X-Golf-Token": tok})
+        assert c.get("/api/me/versions").json()["golf_helper"]["is_latest"] is latest
+
+    # cached; "check now" soon after doesn't hammer GitHub; an outage keeps the last answer and says so
+    assert len(calls) == 1
+    c.get("/api/me/versions?fresh=1")
+    assert len(calls) == 1
+    fail.append(1)
+    server.releases._tried -= versions.FRESH_SECONDS + 1
+    v = c.get("/api/me/versions?fresh=1").json()
+    assert len(calls) == 2 and v["ok"] is False and v["latest"]["sha"] == sha("d")
+
+    # GitHub never answered: nothing is called up to date
+    monkeypatch.setattr(server, "releases", versions.Versions(fetch))
+    v = c.get("/api/me/versions").json()
+    assert v["latest"] is None and v["server"]["is_latest"] is None
+
+
 def test_updater_decides_when_to_check(tmp_path):
     from scoretime import updater
     night, day = datetime(2026, 12, 20, 3, 0), datetime(2026, 12, 20, 15, 0)

@@ -43,6 +43,7 @@ import espn       # noqa: E402
 import logos as logos_mod  # noqa: E402
 import markets as markets_mod  # noqa: E402
 import sleeper as sleeper_mod  # noqa: E402
+import versions as versions_mod  # noqa: E402
 import weather    # noqa: E402
 
 DB_PATH = os.environ.get("SCORETIME_DB", str(HERE / "scoretime.db"))
@@ -52,6 +53,8 @@ PAIR_ALPHABET = "ACDEFHJKLMNPQRTUVWXY34679"   # no 0/O, 1/I, 5/S, 8/B, 2/Z looka
 
 app = FastAPI(title="Score Time API", version="0.1")
 cache = espn.ScoreCache()
+releases = versions_mod.Versions()
+SERVER_VERSION = versions_mod.git_head(HERE.parent / ".git")    # read once: the version this process runs
 
 
 # --------------------------------------------------------------------------- #
@@ -842,6 +845,32 @@ def request_update_check(device_id: str, uid: int = Depends(current_user)):
         c.execute("UPDATE devices SET settings=? WHERE id=?", (json.dumps(s), device_id))
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
     return _device_out(row)
+
+
+def _helper_offered() -> str:
+    """Version of the golf helper this server hands out (written by server/Dockerfile)."""
+    try:
+        return GOLF_HELPER.with_name("golf-helper-version.txt").read_text().strip()[:20] if GOLF_HELPER.is_file() else ""
+    except OSError:
+        return ""
+
+
+@app.get("/api/me/versions")
+def my_versions(fresh: bool = False, uid: int = Depends(current_user)):
+    """Installed versions of the boards, this server and the golf helper, next to the newest on GitHub."""
+    if not DEMO:
+        releases.refresh(fresh)
+    with db() as c:
+        boards = c.execute("SELECT id, status FROM devices WHERE user_id=?", (uid,)).fetchall()
+        golf = c.execute("SELECT sim, token_hash FROM golf WHERE user_id=?", (uid,)).fetchone()
+    helper = None
+    if golf and (golf["sim"] or golf["token_hash"]):
+        have, offered = ((_golf_live.get(uid) or {}).get("state") or {}).get("version") or "", _helper_offered()
+        helper = {"version": have, "offered": offered, "is_latest": have == offered if have and offered else None}
+    return {"latest": releases.latest(), "checked": releases.checked, "ok": releases.ok,
+            "server": releases.describe(SERVER_VERSION),
+            "boards": {b["id"]: releases.describe(json.loads(b["status"] or "{}").get("version", "")) for b in boards},
+            "golf_helper": helper}
 
 
 @app.get("/api/me/devices/{device_id}/preview")

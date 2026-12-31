@@ -97,7 +97,7 @@ Boards update themselves from this repository's `main` branch. In the app, **Set
 
 - **Automatic updates** (on by default): the board checks GitHub once a night between 2 and 5 AM, never during a live game. A board that's been off at night checks after two days whenever no game is live.
 - **Check for updates now**: the board checks within a few seconds and installs anything new.
-- The installed version (a link to the commit) and how the last check went.
+- **The latest version, and which one is installed** on the board, on the server and in the golf helper, each marked **Latest** or **Update available** with what it's still missing. A version is a commit on `main`, shown as its date and title, so there is nothing to number by hand. The server asks GitHub at most every few minutes. The golf helper does have a number (`version` in `golf-helper/main.go`): raise it with every change to the helper, or the app can't tell that a PC has the old one.
 
 An update downloads the new version, re-runs the installer (keeping `/etc/scoretime/config.json` and the compiled LED driver), and restarts the display, or reboots if boot settings changed. If the install fails, the board goes back to the version it had. On the board itself: `sudo scoretime-update` (or `--check`, `--force`); the log is `/var/log/scoretime-update.log`. To follow another fork or branch, edit `/etc/scoretime/update.conf`. Boards installed before updates were added need the installer run once more to get the updater.
 
