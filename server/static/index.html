@@ -295,6 +295,10 @@ async function demoApi(method, path, body) {
     demoState.devices.push(d); return d;
   }
   if (/^\/api\/leagues\/\w+\/teams\/\w+\/roster$/.test(path) || /^\/api\/me\/devices\/\w+\/(players|ticker)$/.test(path) || path.startsWith("/api/markets/")) return [];
+  if (path.startsWith("/api/me/versions")) {
+    const v = { sha: "3f9c2e1a", date: new Date(Date.now() - 86400e3).toISOString(), title: "Sample version", is_latest: true, behind: 0, missing: [] };
+    return { latest: v, ok: true, checked: Date.now() / 1000, server: v, boards: Object.fromEntries(demoState.devices.map(d => [d.id, v])), golf_helper: null };
+  }
   if (path.startsWith("/api/me/golf")) {
     const gs = demoState.golf ||= { sim: "", port: 0, linked: false, download: false, helper: {} };
     if (path.endsWith("/code")) return { code: "DEMO7K4Q", minutes: 15 };
@@ -928,6 +932,36 @@ async function golfSettings(box, dev, put) {
   }, 3000));
 }
 
+// ------------------------------------------------------- versions ---
+// A version is a commit on GitHub, shown as its date and title.
+const SERVER_UPDATE = "sudo bash /opt/scoretime-server/deploy/install-server.sh";
+const verDate = v => v.date ? new Date(v.date).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : v.sha.slice(0, 7);
+const verName = v => `<a href="https://github.com/hardynetworks/score-time/commit/${esc(v.sha)}" target="_blank" rel="noopener" style="color:var(--text)">${esc(verDate(v))}</a>${v.title ? ` · ${esc(v.title)}` : ""}`;
+function versionRows(dev, vers, waiting) {
+  const LATEST = ["Latest", "var(--accent)"], OLD = ["Update available", "var(--warn)"], none = ["", ""];
+  const row = (name, [badge, color], ...lines) => `<div><div class="row" style="justify-content:space-between"><span>${name}</span>
+      <b style="font-size:13px;color:${color}">${badge}</b></div>${lines.filter(Boolean).map(l => `<div class="muted">${l}</div>`).join("")}</div>`;
+  const badge = v => v?.is_latest ? LATEST : v?.is_latest === false ? OLD : none;
+  const missing = v => v?.missing?.length ? `Not on it yet: ${v.missing.map(esc).join("; ")}${v.behind > v.missing.length ? `; and ${v.behind - v.missing.length} more` : ""}` : "";
+  const st = dev.status || {}, b = vers?.boards?.[dev.id], out = [];
+  const seen = !dev.online && st.reported ? `The board is offline. This is what it had ${timeAgo(st.reported)}.` : "";
+  if (!st.reported) out.push(row("This board", none, "The board hasn't reported its version yet. Boards set up before updates were added need the installer run once more."));
+  else {
+    const doing = waiting ? "Waiting for the board…" : b?.is_latest ? "" : { checking: "Checking GitHub…", updating: "Installing the update…", failed: esc(st.error || "The last update didn't work.") }[st.update_state];
+    out.push(row("This board", badge(b), b ? `Installed: ${verName(b)}` : st.version ? `Installed: ${esc(st.version.slice(0, 7))}` : "Installed version unknown.", missing(b), seen,
+      st.can_update === false ? "This board was set up before updates were added. Run the installer once more to turn them on." : doing));
+  }
+  if (!vers) return out.join("");
+  const sv = vers.server;
+  out.push(row("Server and this app", badge(sv), sv ? `Installed: ${verName(sv)}` : "Installed version unknown. It shows up after the next server update.", missing(sv),
+    !sv || sv.is_latest === false ? `To update, run this on the server:<div class="row" style="margin-top:6px"><code style="flex:1;overflow-wrap:anywhere;color:var(--text)">${SERVER_UPDATE}</code><button class="gmb" id="verCopy" type="button">Copy</button></div>` : ""));
+  const h = vers.golf_helper;
+  if (h) out.push(row("Golf helper", h.is_latest ? LATEST : h.is_latest === false ? OLD : none,
+    h.version ? `Installed: ${esc(h.version)}` : "Open it on your simulator PC to see which version it has.",
+    h.offered && !h.is_latest ? `This server has version ${esc(h.offered)}. <a href="/download/ScoreTimeGolf.exe" download style="color:var(--accent)">Download it</a> on the simulator PC.` : ""));
+  return out.join("");
+}
+
 function settingsTab(el, dev, refreshPreview = () => {}) {
   const s = dev.settings, id = dev.id;
   el.innerHTML = `<div class="card" style="display:flex;flex-direction:column;gap:16px">
@@ -939,6 +973,13 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
       <label class="row" style="justify-content:space-between"><span>Flip screen upside down<div class="muted">Turns the picture around if the board is mounted the other way up. No reprint needed.</div></span>
         <span class="switch"><input type="checkbox" id="rot" ${+s.rotate === 180 ? "checked" : ""}><span></span></span></label>
       <label class="field">Time zone<input type="text" id="tz" value="${esc(s.timezone || "")}" placeholder="America/Chicago"></label>
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div><strong>Software updates</strong><div class="muted" id="verLatest">Checking for the latest version…</div></div>
+      <div id="verList" role="status" style="display:flex;flex-direction:column;gap:12px"></div>
+      <button class="btn" id="upNow" type="button">Check for updates now</button>
+      <label class="row" style="justify-content:space-between"><span>Automatic updates<div class="muted">The board checks overnight (2 to 5 AM), never during a live game, and restarts for a few seconds after an update.</div></span>
+        <span class="switch"><input type="checkbox" id="autoup" ${s.auto_update !== false ? "checked" : ""}><span></span></span></label>
     </div>
     <label class="row card" style="justify-content:space-between"><span>Score alerts<div class="muted">Flash the board when a team scores.</div></span>
       <span class="switch"><input type="checkbox" id="alerts" ${s.alerts !== false ? "checked" : ""}><span></span></span></label>
@@ -999,13 +1040,6 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
           <input type="range" id="nbr" min="1" max="60" value="${s.night?.brightness || 15}"></label>
       </div>
     </div>
-    <div class="card" style="display:flex;flex-direction:column;gap:12px">
-      <div><strong>Software updates</strong><div class="muted">New Score Time versions come from GitHub. The board restarts for a few seconds after an update.</div></div>
-      <label class="row" style="justify-content:space-between"><span>Automatic updates<div class="muted">Checks overnight (2 to 5 AM), never during a live game.</div></span>
-        <span class="switch"><input type="checkbox" id="autoup" ${s.auto_update !== false ? "checked" : ""}><span></span></span></label>
-      <div id="upStatus" class="muted"></div>
-      <button class="btn" id="upNow" type="button">Check for updates now</button>
-    </div>
     <div class="card" style="display:flex;flex-direction:column;gap:12px" id="flkCard">
       <div><strong>Screen flicker fix</strong><div class="muted">If the board shimmers, flickers or shows sparkles, try another setting. The board restarts for a few seconds, then shows a test pattern for 20 seconds so you can compare.</div></div>
       <div id="flkModes" style="display:flex;flex-direction:column;gap:8px"></div>
@@ -1031,30 +1065,34 @@ function settingsTab(el, dev, refreshPreview = () => {}) {
   flickerSettings(dev, put);
   golfSettings(document.getElementById("golfCard"), dev, put);
   document.getElementById("tz").onchange = async e => { await put({ timezone: e.target.value }); toast("Saved"); };
-  const upStatus = () => {
-    const st = dev.status || {}, v = st.version ? st.version.slice(0, 7) : "", ago = st.checked ? timeAgo(st.checked) : "";
-    const states = { checking: "Checking GitHub…", updating: "Installing the update…", up_to_date: "Up to date", updated: "Updated",
-      update_available: "Update available", failed: st.error || "The last update didn't work." };
-    let txt = st.can_update === false ? "This board was set up before updates were added. Run the installer once more to turn them on."
-      : !st.reported ? "The board hasn't reported its version yet. Boards set up before updates were added need the installer run once more." : "";
-    if (!txt) txt = `Version ${v ? `<a href="https://github.com/hardynetworks/score-time/commit/${esc(st.version)}" target="_blank" rel="noopener" style="color:var(--text)">${esc(v)}</a>` : "unknown"}`
-      + (st.update_state ? ` · ${esc(states[st.update_state] || st.update_state)}` : "") + (ago ? ` · checked ${ago}` : "");
-    document.getElementById("upStatus").innerHTML = txt;
+  let vers = null, waiting = false;
+  const drawVersions = () => {
+    document.getElementById("verLatest").innerHTML = vers?.latest
+      ? `Latest version: ${verName(vers.latest)}${vers.ok ? "" : `<br>Couldn't reach GitHub just now. This is from ${timeAgo(vers.checked)}.`}`
+      : vers ? "Couldn't get the latest version from GitHub. Try again in a few minutes." : "Checking for the latest version…";
+    document.getElementById("verList").innerHTML = versionRows(dev, vers, waiting);
+    const cp = document.getElementById("verCopy");
+    if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(SERVER_UPDATE); toast("Copied"); } catch (e) { toast("Couldn't copy. Select the text instead"); } };
   };
-  upStatus();
+  const loadVersions = async fresh => { try { vers = await api("GET", "/api/me/versions" + (fresh ? "?fresh=1" : "")); } catch (e) { vers = vers ? { ...vers, ok: false } : { ok: false }; } drawVersions(); };
+  drawVersions(); loadVersions();
   document.getElementById("autoup").onchange = async e => { await put({ auto_update: e.target.checked }); toast(e.target.checked ? "Automatic updates on" : "Automatic updates off"); };
   document.getElementById("upNow").onclick = async () => {
-    if (!dev.online && !DEMO) return toast("The board is offline. Plug it in and try again.");
-    const asked = Date.now() / 1000, d = await api("POST", `/api/me/devices/${id}/update-check`); Object.assign(dev, d);
+    if (waiting) return;
+    if (!dev.online && !DEMO) { loadVersions(true); return toast("The board is offline. Plug it in to update it"); }
+    const asked = Date.now() / 1000;
+    try { Object.assign(dev, await api("POST", `/api/me/devices/${id}/update-check`)); } catch (e) { return toast(e.message); }
     toast("Asked the board to check for updates");
-    document.getElementById("upStatus").textContent = "Waiting for the board…";
-    if (DEMO) return setTimeout(upStatus, 1200);
+    waiting = true; drawVersions(); loadVersions(true);
+    if (DEMO) return timers.push(setTimeout(() => { waiting = false; drawVersions(); }, 1200));
     let n = 0;
     const t = setInterval(async () => {
       try { const list = await api("GET", "/api/me/devices"), cur = list.find(x => x.id === id); if (cur) dev.status = cur.status; } catch (e) {}
-      const fresh = (dev.status?.reported || 0) > asked;
-      if (fresh || ++n > 60) upStatus();
-      if (n > 60 || fresh && ["up_to_date", "updated", "failed"].includes(dev.status?.update_state)) clearInterval(t);
+      const st = dev.status || {}, heard = (st.reported || 0) > asked;
+      const done = heard && (st.checked || 0) > asked && !["checking", "updating"].includes(st.update_state);
+      if (heard || ++n > 60) waiting = false;
+      if (done || n > 60) clearInterval(t);
+      if (heard || done || n > 60) loadVersions();
     }, 5000);
     timers.push(t);
   };
