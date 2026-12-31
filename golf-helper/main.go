@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	version       = "1.2"
+	version       = "1.3"
 	defaultServer = "https://score.hardynetworks.net" // set by server/Dockerfile
 )
 

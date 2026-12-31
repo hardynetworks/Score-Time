@@ -178,6 +178,9 @@ class State:
     def set_golf(self, golf: dict | None) -> None:
         """Not part of `version`: golf draws every frame and never rebuilds the scores."""
         with self.lock:
+            # the slower feed can come in with news from before what golf_tick already brought
+            if golf and self.golf and golf.get("seq", 0) < self.golf.get("seq", 0):
+                return
             self.golf, self.golf_at = golf, time.time()
 
     def update(self, **kw):
@@ -284,9 +287,14 @@ class CloudSource:
         self.state.set_golf(golf)
         self.golf_on.set() if golf else self.golf_on.clear()
 
-    def golf_tick(self) -> None:
-        """Shots should show right away, so golf skips the stream delay and the slower feed."""
-        self._golf(_http_json(f"{self.server}/api/device/golf", headers=self._headers(), timeout=5).get("golf"))
+    def golf_tick(self) -> float:
+        """Shots should show right away, so golf skips the stream delay and the slower feed. The
+        server answers when something changes. Returns the seconds to wait before asking again."""
+        seq = (self.state.golf or {}).get("seq", 0)
+        golf = _http_json(f"{self.server}/api/device/golf?since={seq}&wait={GOLF_WAIT_SECONDS}",
+                          headers=self._headers(), timeout=GOLF_WAIT_SECONDS + 5).get("golf")
+        self._golf(golf)
+        return 0.05 if golf and "seq" in golf else GOLF_POLL_SECONDS
 
     def _apply(self, shown: dict, latest: dict) -> None:
         """Scores and everything that comes with them (alerts, player stats, fantasy points, between-games
@@ -417,7 +425,8 @@ def data_loop(source, state: State, stop: threading.Event):
         stop.wait(wait)
 
 
-GOLF_POLL_SECONDS = 1.0
+GOLF_POLL_SECONDS = 1.0         # when the server answers right away (one that's older than this board)
+GOLF_WAIT_SECONDS = 10          # how long the server may hold the question until something changes
 GOLF_STALE_SECONDS = 30
 
 
@@ -426,8 +435,7 @@ def golf_loop(source: CloudSource, stop: threading.Event):
         if not source.golf_on.wait(1.0):
             continue
         try:
-            source.golf_tick()
-            stop.wait(GOLF_POLL_SECONDS)
+            stop.wait(source.golf_tick())
         except Exception as e:
             log.warning("golf update failed: %s", e)
             stop.wait(3)

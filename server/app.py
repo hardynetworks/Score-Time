@@ -15,6 +15,7 @@ The board only ever sends the SHA-256 of that token, and never sees a password.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -31,7 +32,7 @@ from typing import Any
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -268,11 +269,17 @@ def device_feed(dev: sqlite3.Row = Depends(current_device)):
 
 
 @app.get("/api/device/golf")
-def device_golf(dev: sqlite3.Row = Depends(current_device)):
-    """Just the golf state: the board asks every second while someone is playing."""
-    if dev["user_id"] is None:
+async def device_golf(since: int = 0, wait: float = Query(default=0, ge=0, le=20),
+                      dev: sqlite3.Row = Depends(current_device)):
+    """Just the golf state, asked for all the time while someone is playing. With `wait`, the
+    answer is held until there is something newer than `since`, so a shot shows right away."""
+    uid = dev["user_id"]
+    if uid is None:
         return {"golf": None}
-    return {"golf": golf_for(dev["user_id"], json.loads(dev["settings"]))}
+    settings, until = json.loads(dev["settings"]), time.monotonic() + wait
+    while (golf := golf_for(uid, settings)) and golf["seq"] == since and time.monotonic() < until:
+        await asyncio.sleep(0.05)
+    return {"golf": golf}
 
 
 def followed_teams(sel: dict[str, Any]) -> list[tuple[str, str]]:
@@ -1083,6 +1090,7 @@ def golf_for(uid: int, settings: dict[str, Any]) -> dict[str, Any] | None:
         return None
     out = {k: st[k] for k in ("club", "to_pin", "pin_wait", "hole_yds", "stroke", "hole", "par")}
     out["layout"] = cfg.get("layout", "split")
+    out["seq"] = live["seq"]
     out["shot"] = None
     if st["last_shot"]:
         sh = st["last_shot"]
@@ -1170,13 +1178,16 @@ def golf_state(body: GolfStateIn, x_golf_token: str = Header(...)):
     if not row:
         raise HTTPException(401, "This PC isn't linked.")
     now, st = time.time(), body.model_dump(by_alias=True)
-    was = _golf_live.get(row["user_id"]) or {"state": {}, "active": now, "shot_seen": 0.0, "hole_seen": 0.0}
+    was = _golf_live.get(row["user_id"]) or {"state": {}, "active": now, "shot_seen": 0.0, "hole_seen": 0.0, "seq": 0}
     old = was["state"]
     changed = any(st[k] != old.get(k) for k in ("sim", "club", "to_pin", "last_shot", "hole"))
     # a shot already on record when this server (re)starts isn't new
-    new_shot = bool(old) and st["last_shot"] is not None and st["last_shot"] != old.get("last_shot")
+    shot_id = lambda s: s and (s["at"], s["n"])
+    new_shot = bool(old) and st["last_shot"] is not None and shot_id(st["last_shot"]) != shot_id(old.get("last_shot"))
     new_hole = bool(old) and st["hole_result"] is not None and st["hole_result"] != old.get("hole_result")
-    _golf_live[row["user_id"]] = {"state": st, "seen": now, "active": now if changed else was["active"],
+    # goes up with every change, also across restarts of this server
+    seq = was["seq"] if {**st, "activity": 0} == {**old, "activity": 0} else max(was["seq"] + 1, int(now * 1000))
+    _golf_live[row["user_id"]] = {"state": st, "seen": now, "seq": seq, "active": now if changed else was["active"],
                                   "shot_seen": now if new_shot else was["shot_seen"],
                                   "hole_seen": now if new_hole else was["hole_seen"]}
     return {"sim": row["sim"], "port": row["port"]}

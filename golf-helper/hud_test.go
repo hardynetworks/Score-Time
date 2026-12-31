@@ -120,7 +120,7 @@ func TestReadPictures(t *testing.T) {
 	for name, w := range want {
 		img := load(t, filepath.Join("testdata", name+".png"))
 		start := time.Now()
-		h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0)
+		h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0, nil, true)
 		t.Logf("%s in %v: %+v", name, time.Since(start), h)
 		if err != nil || h != w {
 			t.Errorf("%s\n got %+v\nwant %+v (%v)", name, h, w, err)
@@ -196,7 +196,7 @@ func TestReadPictures(t *testing.T) {
 	if os.Getenv("HUD_PICTURES") != "" {
 		for _, f := range files {
 			img := load(t, f)
-			h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0)
+			h, err := readHUD(pictureReader{img, ocr}, img.Rect, 0, nil, true)
 			t.Logf("%s: %+v %v", f, h, err)
 			top, right, club := hudAreas(img.Rect)
 			for _, a := range []image.Rectangle{top, right, club} {

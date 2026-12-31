@@ -144,7 +144,7 @@
         status(true, "Waiting to be paired"); $("count").textContent = "";
       } else {
         $("pairBox").classList.add("hidden"); $("pick").classList.remove("hidden");
-        preview.setGolf(feed.golf); golfOn = !!feed.golf;
+        setGolf(feed.golf);
         latest = feed; delayQ.push([Date.now(), feed]); showDue(true);
       }
     } catch (e) {
@@ -170,13 +170,14 @@
     setTimeout(() => { testCd = null; preview.countdown = latest && latest.countdown || null; }, 30000);
   };
 
-  // golf shots come every second and skip the stream delay, like on the Pi
-  let golfOn = false;
-  setInterval(async () => {
-    if (!golfOn || !creds) return;
-    try { const r = await j("/api/device/golf", { headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } });
-      preview.setGolf(r.golf); golfOn = !!r.golf; } catch (e) {}
-  }, 1000);
+  // golf shots come right away (the server holds the question until something changes) and skip the stream delay, like on the Pi
+  let golfOn = false, golfSeq = 0;
+  const setGolf = g => { golfOn = !!g; if (g && g.seq < golfSeq) return; golfSeq = g ? g.seq : 0; preview.setGolf(g); };
+  (async function golfLoop() {
+    let pause = 1000;
+    if (golfOn && creds) try { setGolf((await j(`/api/device/golf?since=${golfSeq}&wait=10`, { headers: { "X-Device-Id": creds.device_id, "X-Device-Secret": creds.device_secret } })).golf); pause = 50; } catch (e) {}
+    setTimeout(golfLoop, pause);
+  })();
   $("testgolf").onclick = () => preview.playGolfDemo(((latest && latest.settings || {}).golf || {}).layout || "split");
 
   let testN = 0;
